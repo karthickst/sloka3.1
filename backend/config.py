@@ -10,16 +10,23 @@ class Config:
     # Secret key for sessions
     SECRET_KEY = os.environ.get('SECRET_KEY') or 'dev-secret-key-change-in-production'
 
+    # Session security settings
+    SESSION_COOKIE_SECURE = True  # Only send cookie over HTTPS
+    SESSION_COOKIE_HTTPONLY = True  # Prevent JavaScript access to session cookie
+    SESSION_COOKIE_SAMESITE = 'Lax'  # CSRF protection
+    PERMANENT_SESSION_LIFETIME = 3600  # 1 hour session timeout (in seconds)
+    SESSION_REFRESH_EACH_REQUEST = False  # Don't extend session on every request
+
     # PostgreSQL Database configuration
     DATABASE_URL = os.environ.get('DATABASE_URL')
-    
+
     # Individual database components (fallback if DATABASE_URL not set)
     DB_HOST = os.environ.get('DB_HOST')
     DB_PORT = os.environ.get('DB_PORT', '5432')
     DB_NAME = os.environ.get('DB_NAME')
     DB_USER = os.environ.get('DB_USER')
     DB_PASSWORD = os.environ.get('DB_PASSWORD')
-    
+
     # File upload configuration
     if os.environ.get('VERCEL') == '1':
         UPLOAD_FOLDER = os.environ.get('UPLOAD_FOLDER') or '/tmp/uploads'
@@ -28,7 +35,12 @@ class Config:
     MAX_CONTENT_LENGTH = int(os.environ.get('MAX_CONTENT_LENGTH', 16 * 1024 * 1024))  # 16MB default
 
     # Allowed file extensions
-    ALLOWED_EXTENSIONS = {'txt', 'pdf', 'doc', 'docx', 'png', 'jpg', 'jpeg', 'gif', 'zip'}
+    ALLOWED_EXTENSIONS = {
+        'txt', 'pdf', 'doc', 'docx',  # Documents
+        'png', 'jpg', 'jpeg', 'gif',  # Images
+        'mp3', 'mp4', 'wav', 'm4a', 'ogg', 'aac', 'flac',  # Audio
+        'zip'  # Archives
+    }
 
     # CORS settings
     CORS_ORIGINS = os.environ.get('CORS_ORIGINS', '*').split(',')
@@ -40,7 +52,9 @@ class Config:
 class DevelopmentConfig(Config):
     """Development configuration"""
     DEBUG = True
-    CORS_ORIGINS = ['http://localhost:8000', 'http://127.0.0.1:8000']
+    CORS_ORIGINS = ['http://localhost:8000', 'http://127.0.0.1:8000', 'http://localhost:5001', 'http://127.0.0.1:5001']
+    SESSION_COOKIE_SECURE = False  # Allow HTTP in development
+    PERMANENT_SESSION_LIFETIME = 7200  # 2 hours in development
 
 class ProductionConfig(Config):
     """Production configuration"""

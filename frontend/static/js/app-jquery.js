@@ -16,9 +16,473 @@
         quillEditor: null,
         lyricsEditor: null,
         audioEditor: null,
+        courseContentEditor: null,  // Rich text editor for course content
         editingCourse: null,
         viewingCourse: null,
-        assigningCourse: null
+        assigningCourse: null,
+        courseFiles: [],  // Track files for current course being edited
+        sanskritKeyboardVisible: false
+    };
+
+    // ==================== Sanskrit Keyboard ====================
+    const SanskritKeyboard = {
+        // Devanagari character sets
+        vowels: ['अ', 'आ', 'इ', 'ई', 'उ', 'ऊ', 'ऋ', 'ॠ', 'ऌ', 'ॡ', 'ए', 'ऐ', 'ओ', 'औ', 'अं', 'अः'],
+        consonants: [
+            'क', 'ख', 'ग', 'घ', 'ङ',
+            'च', 'छ', 'ज', 'झ', 'ञ',
+            'ट', 'ठ', 'ड', 'ढ', 'ण',
+            'त', 'थ', 'द', 'ध', 'न',
+            'प', 'फ', 'ब', 'भ', 'म',
+            'य', 'र', 'ल', 'व',
+            'श', 'ष', 'स', 'ह',
+            'क्ष', 'त्र', 'ज्ञ'
+        ],
+        matras: ['ा', 'ि', 'ी', 'ु', 'ू', 'ृ', 'ॄ', 'ॢ', 'ॣ', 'े', 'ै', 'ो', 'ौ', 'ं', 'ः', '्'],
+        numbers: ['०', '१', '२', '३', '४', '५', '६', '७', '८', '९'],
+        symbols: ['।', '॥', 'ॐ', '॰'],
+
+        init: function() {
+            this.renderKeyboard();
+            this.attachEventHandlers();
+        },
+
+        renderKeyboard: function() {
+            const $container = $('#sanskrit-chars');
+            $container.empty();
+
+            // Create sections
+            this.createSection($container, 'Vowels (स्वर)', this.vowels);
+            this.createSection($container, 'Consonants (व्यञ्जन)', this.consonants);
+            this.createSection($container, 'Matras (मात्रा)', this.matras);
+            this.createSection($container, 'Numbers (अंक)', this.numbers);
+            this.createSection($container, 'Symbols (चिह्न)', this.symbols);
+        },
+
+        createSection: function($container, title, chars) {
+            const $section = $('<div class="keyboard-section"></div>');
+            $section.append(`<div class="keyboard-section-title">${title}</div>`);
+
+            const $grid = $('<div class="keyboard-char-grid"></div>');
+            chars.forEach(char => {
+                const $btn = $(`<button type="button" class="sanskrit-char-btn">${char}</button>`);
+                $btn.on('click', () => this.insertChar(char));
+                $grid.append($btn);
+            });
+
+            $section.append($grid);
+            $container.append($section);
+        },
+
+        insertChar: function(char) {
+            if (AppState.courseContentEditor) {
+                const range = AppState.courseContentEditor.getSelection(true);
+                AppState.courseContentEditor.insertText(range.index, char);
+                AppState.courseContentEditor.setSelection(range.index + 1);
+            }
+        },
+
+        toggle: function() {
+            AppState.sanskritKeyboardVisible = !AppState.sanskritKeyboardVisible;
+            if (AppState.sanskritKeyboardVisible) {
+                $('#sanskrit-keyboard').slideDown(200);
+            } else {
+                $('#sanskrit-keyboard').slideUp(200);
+            }
+        },
+
+        hide: function() {
+            AppState.sanskritKeyboardVisible = false;
+            $('#sanskrit-keyboard').slideUp(200);
+        },
+
+        attachEventHandlers: function() {
+            $('#toggle-sanskrit-keyboard').on('click', (e) => {
+                e.preventDefault();
+                this.toggle();
+            });
+
+            $('#close-sanskrit-keyboard').on('click', (e) => {
+                e.preventDefault();
+                this.hide();
+            });
+        }
+    };
+
+    // ==================== AI Chat Module ====================
+    const AIChat = {
+        isOpen: false,
+        currentUtterance: null,
+
+        init: function() {
+            this.attachEventHandlers();
+            this.displayWelcomeMessage();
+        },
+
+        attachEventHandlers: function() {
+            $('#toggle-ai-chat-btn').on('click', () => this.toggle());
+            $('#close-ai-chat').on('click', () => this.hide());
+            $('#send-chat-btn').on('click', () => this.sendMessage());
+
+            $('#chat-input').on('keypress', (e) => {
+                if (e.which === 13) { // Enter key
+                    e.preventDefault();
+                    this.sendMessage();
+                }
+            });
+        },
+
+        toggle: function() {
+            this.isOpen = !this.isOpen;
+            if (this.isOpen) {
+                $('#ai-chat-panel').slideDown(300);
+                $('#chat-input').focus();
+            } else {
+                $('#ai-chat-panel').slideUp(300);
+            }
+        },
+
+        hide: function() {
+            this.isOpen = false;
+            $('#ai-chat-panel').slideUp(300);
+        },
+
+        displayWelcomeMessage: function() {
+            const welcomeHtml = `
+                <div class="chat-message chat-message-ai">
+                    <div class="chat-bubble chat-bubble-ai">
+                        <strong>🙏 Welcome to Sanskrit Learning Assistant!</strong><br><br>
+                        I can help you translate English words to Sanskrit and pronounce them.<br><br>
+                        Try typing words like: <em>hello, peace, love, knowledge, wisdom</em>
+                    </div>
+                    <div class="chat-timestamp">${this.getTimestamp()}</div>
+                </div>
+            `;
+            $('#chat-messages').html(welcomeHtml);
+        },
+
+        addUserMessage: function(text) {
+            const messageHtml = `
+                <div class="chat-message chat-message-user">
+                    <div class="chat-bubble chat-bubble-user">
+                        ${this.escapeHtml(text)}
+                    </div>
+                    <div class="chat-timestamp">${this.getTimestamp()}</div>
+                </div>
+            `;
+            $('#chat-messages').append(messageHtml);
+            this.scrollToBottom();
+        },
+
+        addAIMessage: function(sanskrit, english, message = null) {
+            const messageId = 'msg-' + Date.now();
+            let messageHtml = `
+                <div class="chat-message chat-message-ai">
+                    <div class="chat-bubble chat-bubble-ai">
+                        <strong>English:</strong> ${this.escapeHtml(english)}<br>
+                        <div class="sanskrit-text">${this.escapeHtml(sanskrit)}</div>
+                        <button class="pronunciation-btn" data-text="${this.escapeHtml(sanskrit)}" data-msg-id="${messageId}">
+                            🔊 Pronounce
+                        </button>
+            `;
+
+            if (message) {
+                messageHtml += `<br><br><small style="color: #666;">${this.escapeHtml(message)}</small>`;
+            }
+
+            messageHtml += `
+                    </div>
+                    <div class="chat-timestamp">${this.getTimestamp()}</div>
+                </div>
+            `;
+
+            $('#chat-messages').append(messageHtml);
+            this.scrollToBottom();
+
+            // Attach pronunciation handler
+            $(`[data-msg-id="${messageId}"]`).on('click', function() {
+                const text = $(this).data('text');
+                AIChat.pronounce(text, $(this));
+            });
+        },
+
+        addLoadingMessage: function() {
+            const loadingHtml = `
+                <div class="chat-message chat-message-ai" id="loading-message">
+                    <div class="chat-loading">Translating</div>
+                </div>
+            `;
+            $('#chat-messages').append(loadingHtml);
+            this.scrollToBottom();
+        },
+
+        removeLoadingMessage: function() {
+            $('#loading-message').remove();
+        },
+
+        sendMessage: function() {
+            const text = $('#chat-input').val().trim();
+
+            if (!text) return;
+
+            // Add user message
+            this.addUserMessage(text);
+
+            // Clear input
+            $('#chat-input').val('');
+
+            // Show loading
+            this.addLoadingMessage();
+
+            // Send to API
+            $.ajax({
+                url: `${API_BASE}/ai/translate`,
+                method: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ text: text }),
+                success: (response) => {
+                    this.removeLoadingMessage();
+                    this.addAIMessage(
+                        response.sanskrit,
+                        response.english,
+                        response.message
+                    );
+                },
+                error: (xhr) => {
+                    this.removeLoadingMessage();
+                    const error = xhr.responseJSON?.error || 'Translation failed';
+                    this.addAIMessage(
+                        '❌',
+                        text,
+                        `Error: ${error}. Please try again.`
+                    );
+                }
+            });
+        },
+
+        pronounce: function(text, $button) {
+            // Stop any ongoing speech
+            if (this.currentUtterance) {
+                window.speechSynthesis.cancel();
+            }
+
+            // Check if browser supports speech synthesis
+            if (!('speechSynthesis' in window)) {
+                alert('Sorry, your browser does not support text-to-speech.');
+                return;
+            }
+
+            // Create utterance
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'hi-IN'; // Hindi locale (closest to Sanskrit)
+            utterance.rate = 0.8; // Slower for clarity
+            utterance.pitch = 1.0;
+
+            // Visual feedback
+            $button.addClass('playing').html('🔊 Playing...');
+
+            // Event handlers
+            utterance.onend = () => {
+                $button.removeClass('playing').html('🔊 Pronounce');
+                this.currentUtterance = null;
+            };
+
+            utterance.onerror = () => {
+                $button.removeClass('playing').html('🔊 Pronounce');
+                this.currentUtterance = null;
+                alert('Pronunciation failed. Please try again.');
+            };
+
+            // Speak
+            this.currentUtterance = utterance;
+            window.speechSynthesis.speak(utterance);
+        },
+
+        scrollToBottom: function() {
+            const $messages = $('#chat-messages');
+            $messages.scrollTop($messages[0].scrollHeight);
+        },
+
+        getTimestamp: function() {
+            const now = new Date();
+            return now.toLocaleTimeString('en-US', {
+                hour: 'numeric',
+                minute: '2-digit',
+                hour12: true
+            });
+        },
+
+        escapeHtml: function(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    };
+
+    // ==================== Dictionary Manager Module ====================
+    const DictionaryManager = {
+        init: function() {
+            this.attachEventHandlers();
+        },
+
+        attachEventHandlers: function() {
+            $('#manage-dictionary-btn').on('click', () => this.open());
+            $('#close-dictionary-modal, #close-dictionary-btn').on('click', () => this.close());
+            $('#add-word-form').on('submit', (e) => {
+                e.preventDefault();
+                this.addWord();
+            });
+            $('#cancel-add-word').on('click', () => this.clearForm());
+            $('#dict-search-btn').on('click', () => this.loadEntries());
+            $('#dict-search').on('keypress', (e) => {
+                if (e.which === 13) {
+                    e.preventDefault();
+                    this.loadEntries();
+                }
+            });
+            $('#dict-filter-category').on('change', () => this.loadEntries());
+        },
+
+        open: function() {
+            $('#dictionary-modal').fadeIn(300);
+            this.loadEntries();
+        },
+
+        close: function() {
+            $('#dictionary-modal').fadeOut(300);
+            this.clearForm();
+        },
+
+        clearForm: function() {
+            $('#add-word-form')[0].reset();
+        },
+
+        loadEntries: function() {
+            const search = $('#dict-search').val().trim();
+            const category = $('#dict-filter-category').val();
+
+            let url = `${API_BASE}/dictionary?`;
+            if (search) url += `search=${encodeURIComponent(search)}&`;
+            if (category) url += `category=${encodeURIComponent(category)}&`;
+
+            $.ajax({
+                url: url,
+                method: 'GET',
+                success: (response) => {
+                    this.renderEntries(response.entries);
+                },
+                error: (xhr) => {
+                    const error = xhr.responseJSON?.error || 'Failed to load dictionary';
+                    ErrorHandler.show({ message: error, type: 'Dictionary Error' });
+                }
+            });
+        },
+
+        renderEntries: function(entries) {
+            const $tbody = $('#dictionary-entries-body');
+            $tbody.empty();
+
+            if (!entries || entries.length === 0) {
+                $tbody.append(`
+                    <tr>
+                        <td colspan="5" style="text-align: center; padding: 20px; color: #666;">
+                            No dictionary entries found. Add your first word above!
+                        </td>
+                    </tr>
+                `);
+                return;
+            }
+
+            entries.forEach((entry) => {
+                const safeEnglish = this.escapeHtml(entry.english_word);
+                const safeSanskrit = this.escapeHtml(entry.sanskrit_word);
+                const safeTranslit = entry.transliteration ? this.escapeHtml(entry.transliteration) : '-';
+                const safeCategory = entry.category ? this.escapeHtml(entry.category) : 'general';
+
+                const $row = $(`
+                    <tr style="border-bottom: 1px solid #dee2e6;">
+                        <td style="padding: 10px;">${safeEnglish}</td>
+                        <td style="padding: 10px; font-size: 18px; font-family: 'Noto Sans Devanagari', sans-serif;">${safeSanskrit}</td>
+                        <td style="padding: 10px; font-style: italic;">${safeTranslit}</td>
+                        <td style="padding: 10px;"><span class="category-badge">${safeCategory}</span></td>
+                        <td style="padding: 10px; text-align: center;">
+                            <button class="btn btn-sm btn-danger delete-entry-btn" data-id="${entry.id}" data-word="${safeEnglish}">
+                                Delete
+                            </button>
+                        </td>
+                    </tr>
+                `);
+
+                $tbody.append($row);
+            });
+
+            // Attach delete handlers
+            $('.delete-entry-btn').on('click', function() {
+                const id = $(this).data('id');
+                const word = $(this).data('word');
+                DictionaryManager.deleteEntry(id, word);
+            });
+        },
+
+        addWord: function() {
+            const english_word = $('#dict-english-word').val().trim();
+            const sanskrit_word = $('#dict-sanskrit-word').val().trim();
+            const transliteration = $('#dict-transliteration').val().trim();
+            const meaning = $('#dict-meaning').val().trim();
+            const category = $('#dict-category').val();
+
+            if (!english_word || !sanskrit_word) {
+                alert('English word and Sanskrit word are required');
+                return;
+            }
+
+            $.ajax({
+                url: `${API_BASE}/dictionary`,
+                method: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({
+                    english_word,
+                    sanskrit_word,
+                    transliteration,
+                    meaning,
+                    category
+                }),
+                success: (response) => {
+                    MessageHandler.show('Dictionary entry added successfully!');
+                    this.clearForm();
+                    this.loadEntries();
+                },
+                error: (xhr) => {
+                    const error = xhr.responseJSON?.error || 'Failed to add entry';
+                    ErrorHandler.show({ message: error, type: 'Dictionary Error' });
+                }
+            });
+        },
+
+        deleteEntry: function(id, word) {
+            if (!confirm(`Are you sure you want to delete the word "${word}" from the dictionary?`)) {
+                return;
+            }
+
+            $.ajax({
+                url: `${API_BASE}/dictionary/${id}`,
+                method: 'DELETE',
+                success: (response) => {
+                    MessageHandler.show('Dictionary entry deleted successfully!');
+                    this.loadEntries();
+                },
+                error: (xhr) => {
+                    const error = xhr.responseJSON?.error || 'Failed to delete entry';
+                    ErrorHandler.show({ message: error, type: 'Dictionary Error' });
+                }
+            });
+        },
+
+        escapeHtml: function(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
     };
 
     // ==================== API Service ====================
@@ -438,18 +902,18 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                 CourseManager.saveCourse();
             });
 
-            // Course editor cancel
-            $('#cancel-course-editor').on('click', function() {
+            // Course editor cancel (both close X and Cancel button)
+            $('#cancel-course-editor, .close-course-editor').on('click', function() {
                 CourseManager.hideCourseEditor();
             });
 
-            // File upload
-            $('#course-file-input').on('change', function() {
-                CourseManager.uploadFile();
+            // File upload - Add file button
+            $('#add-file-btn').on('click', function() {
+                CourseManager.addFile();
             });
 
-            // Course view close
-            $('#close-course-view').on('click', function() {
+            // Course view close (both X button and Close button)
+            $('#close-course-view, .close-course-view-btn').on('click', function() {
                 CourseManager.hideCourseView();
             });
 
@@ -484,9 +948,10 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                 CourseManager.showAssignmentModal(courseId, courseTitle);
             });
 
-            $(document).on('click', '.delete-file-btn', function() {
+            $(document).on('click', '.btn-remove-file', function() {
                 const fileId = $(this).data('file-id');
-                CourseManager.deleteFile(fileId);
+                const tempIndex = $(this).data('temp-index');
+                CourseManager.removeFile(fileId, tempIndex);
             });
         },
 
@@ -566,6 +1031,29 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
 
         showCourseEditor: function(courseId = null) {
             AppState.editingCourse = courseId;
+            AppState.courseFiles = [];
+
+            // Initialize Quill editor for course content if not already initialized
+            if (!AppState.courseContentEditor) {
+                AppState.courseContentEditor = new Quill('#course-content-editor', {
+                    theme: 'snow',
+                    modules: {
+                        toolbar: [
+                            [{ 'header': [1, 2, 3, false] }],
+                            ['bold', 'italic', 'underline', 'strike'],
+                            [{ 'list': 'ordered'}, { 'list': 'bullet' }],
+                            [{ 'indent': '-1'}, { 'indent': '+1' }],
+                            [{ 'align': [] }],
+                            ['link'],
+                            ['clean']
+                        ]
+                    },
+                    placeholder: 'Enter course content here... Supports any language including Sanskrit, Hindi, etc.'
+                });
+
+                // Initialize Sanskrit keyboard
+                SanskritKeyboard.init();
+            }
 
             if (courseId) {
                 // Editing existing course
@@ -575,70 +1063,25 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                     $('#course-title').val(course.title);
                     $('#course-description').val(course.description);
 
-                    if (AppState.lyricsEditor) {
-                        AppState.lyricsEditor.root.innerHTML = course.lyrics || course.content_richtext || '';
-                    }
-                    
-                    if (AppState.audioEditor) {
-                        AppState.audioEditor.root.innerHTML = course.audio || '';
+                    // Set content in Quill editor
+                    if (course.content_richtext) {
+                        AppState.courseContentEditor.root.innerHTML = course.content_richtext;
+                    } else {
+                        AppState.courseContentEditor.setText('');
                     }
 
-                    // Load and show files
-                    API.getCourse(courseId).done(function(data) {
-                        CourseManager.renderCourseFiles(data.course.files || []);
-                        $('#course-files-section').show();
-                    });
-                } else {
-                    $('#course-files-section').hide();
+                    // Load existing files
+                    CourseManager.loadCourseFiles(courseId);
                 }
             } else {
                 // Creating new course
                 $('#course-editor-title-text').text('Create Course');
                 $('#course-editor-form')[0].reset();
-                if (AppState.lyricsEditor) {
-                    AppState.lyricsEditor.root.innerHTML = '';
-                }
-                if (AppState.audioEditor) {
-                    AppState.audioEditor.root.innerHTML = '';
-                }
-                $('#course-files-list').empty();
-                $('#course-files-section').hide();
-            }
 
-            // Initialize Quill editors if not already
-            if (!AppState.lyricsEditor && window.Quill) {
-                AppState.lyricsEditor = new Quill('#lyrics-editor-container', {
-                    theme: 'snow',
-                    modules: {
-                        toolbar: [
-                            [{ 'header': [1, 2, 3, false] }],
-                            ['bold', 'italic', 'underline'],
-                            ['link'],
-                            [{ 'list': 'ordered' }, { 'list': 'bullet' }],
-                            ['clean']
-                        ]
-                    }
-                });
-            }
-            
-            if (!AppState.audioEditor && window.Quill) {
-                AppState.audioEditor = new Quill('#audio-editor-container', {
-                    theme: 'snow',
-                    modules: {
-                        toolbar: [
-                            [{ 'header': [1, 2, 3, false] }],
-                            ['bold', 'italic', 'underline'],
-                            ['link', 'image'],
-                            [{ 'list': 'ordered' }, { 'list': 'bullet' }],
-                            ['clean']
-                        ]
-                    }
-                });
-            }
-            
-            // Keep old quillEditor for backward compatibility with content_richtext
-            if (!AppState.quillEditor && AppState.lyricsEditor) {
-                AppState.quillEditor = AppState.lyricsEditor;
+                // Clear Quill editor
+                AppState.courseContentEditor.setText('');
+
+                CourseManager.renderCourseFiles();
             }
 
             $('#course-editor-modal').fadeIn(300);
@@ -652,16 +1095,21 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
         saveCourse: function() {
             const title = $('#course-title').val().trim();
             const description = $('#course-description').val().trim();
-            const content_richtext = AppState.quillEditor ? AppState.quillEditor.root.innerHTML : '';
-            const lyrics = AppState.lyricsEditor ? AppState.lyricsEditor.root.innerHTML : '';
-            const audio = AppState.audioEditor ? AppState.audioEditor.root.innerHTML : '';
 
             if (!title) {
                 ErrorHandler.show({ message: 'Course title is required', type: 'Validation Error' });
                 return;
             }
 
-            const courseData = { title, description, content_richtext, lyrics, audio };
+            // Get content from Quill editor
+            const content_richtext = AppState.courseContentEditor ?
+                AppState.courseContentEditor.root.innerHTML : '';
+
+            const courseData = {
+                title,
+                description,
+                content_richtext
+            };
             const $btn = $('#save-course-btn');
             $btn.prop('disabled', true).text('Saving...');
 
@@ -670,15 +1118,36 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                 : API.createCourse(courseData);
 
             apiCall
-                .done(function() {
-                    MessageHandler.show(AppState.editingCourse ? 'Course updated successfully!' : 'Course created successfully!');
-                    CourseManager.hideCourseEditor();
-                    CourseManager.loadCourses();
+                .done(function(response) {
+                    const isNewCourse = !AppState.editingCourse;
+                    const courseId = response.course?.id || AppState.editingCourse;
+
+                    // If new course with pending files, upload them
+                    if (isNewCourse && AppState.courseFiles.length > 0 && courseId) {
+                        $btn.text('Uploading files...');
+                        CourseManager.uploadPendingFiles(courseId)
+                            .then(function() {
+                                MessageHandler.show('Course and files saved successfully!');
+                                CourseManager.hideCourseEditor();
+                                CourseManager.loadCourses();
+                            })
+                            .catch(function() {
+                                MessageHandler.show('Course saved, but some files failed to upload');
+                                CourseManager.hideCourseEditor();
+                                CourseManager.loadCourses();
+                            })
+                            .always(function() {
+                                $btn.prop('disabled', false).text('Save Course');
+                            });
+                    } else {
+                        MessageHandler.show(AppState.editingCourse ? 'Course updated successfully!' : 'Course created successfully!');
+                        CourseManager.hideCourseEditor();
+                        CourseManager.loadCourses();
+                        $btn.prop('disabled', false).text('Save Course');
+                    }
                 })
                 .fail(function() {
                     // Error already shown
-                })
-                .always(function() {
                     $btn.prop('disabled', false).text('Save Course');
                 });
         },
@@ -707,6 +1176,163 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
             CourseManager.showCourseEditor(courseId);
         },
 
+        // File upload handlers
+        renderCourseFiles: function() {
+            const $list = $('#uploaded-files-list');
+            $list.empty();
+
+            // Ensure courseFiles is always an array
+            if (!AppState.courseFiles || !Array.isArray(AppState.courseFiles)) {
+                AppState.courseFiles = [];
+            }
+
+            if (AppState.courseFiles.length === 0) {
+                $list.html('<p style="color: #999; font-style: italic;">No files uploaded yet</p>');
+                return;
+            }
+
+            AppState.courseFiles.forEach(function(file) {
+                const fileTypeIcon = file.file_type === 'audio' ? '🎵' : '📄';
+                const $item = $(`
+                    <div class="uploaded-file-item" data-file-id="${file.id || ''}">
+                        <div class="uploaded-file-info">
+                            <div class="uploaded-file-name">${fileTypeIcon} ${file.filename}</div>
+                            ${file.description ? `<div class="uploaded-file-description">${file.description}</div>` : ''}
+                            <div class="uploaded-file-meta">Type: ${file.file_type === 'audio' ? 'Audio' : 'PDF'}</div>
+                        </div>
+                        <div class="uploaded-file-actions">
+                            <button class="btn-remove-file" data-file-id="${file.id || ''}" data-temp-index="${AppState.courseFiles.indexOf(file)}">Remove</button>
+                        </div>
+                    </div>
+                `);
+                $list.append($item);
+            });
+        },
+
+        addFile: function() {
+            const fileInput = document.getElementById('file-upload-input');
+            const file = fileInput.files[0];
+            const fileType = $('#file-type-select').val();
+            const description = $('#file-description-input').val().trim();
+
+            if (!file) {
+                ErrorHandler.show({ message: 'Please select a file', type: 'Validation Error' });
+                return;
+            }
+
+            // Validate file type
+            const fileName = file.name.toLowerCase();
+            if (fileType === 'document' && !fileName.endsWith('.pdf')) {
+                ErrorHandler.show({ message: 'Please select a PDF file for documents', type: 'Validation Error' });
+                return;
+            }
+            if (fileType === 'audio' && !fileName.match(/\.(mp3|wav|ogg|m4a)$/)) {
+                ErrorHandler.show({ message: 'Please select an audio file (MP3, WAV, OGG, or M4A)', type: 'Validation Error' });
+                return;
+            }
+
+            if (!AppState.editingCourse) {
+                // For new courses, store file temporarily
+                AppState.courseFiles.push({
+                    file: file,
+                    filename: file.name,
+                    file_type: fileType,
+                    description: description
+                });
+                CourseManager.renderCourseFiles();
+                fileInput.value = '';
+                $('#file-description-input').val('');
+                MessageHandler.show('File added. Save the course to upload files.');
+            } else {
+                // For existing courses, upload immediately
+                const $btn = $('#add-file-btn');
+                $btn.prop('disabled', true).text('Uploading...');
+
+                const formData = new FormData();
+                formData.append('file', file);
+                formData.append('file_type', fileType);
+                formData.append('description', description);
+
+                $.ajax({
+                    url: `/api/courses/${AppState.editingCourse}/upload`,
+                    method: 'POST',
+                    data: formData,
+                    processData: false,
+                    contentType: false,
+                    success: function(response) {
+                        AppState.courseFiles.push(response.file);
+                        CourseManager.renderCourseFiles();
+                        fileInput.value = '';
+                        $('#file-description-input').val('');
+                        MessageHandler.show('File uploaded successfully!');
+                    },
+                    error: function(xhr) {
+                        const error = xhr.responseJSON?.error || 'File upload failed';
+                        ErrorHandler.show({ message: error, type: 'Upload Error' });
+                    },
+                    complete: function() {
+                        $btn.prop('disabled', false).text('Add File');
+                    }
+                });
+            }
+        },
+
+        removeFile: function(fileId, tempIndex) {
+            if (fileId) {
+                // Remove from server
+                if (!confirm('Are you sure you want to remove this file?')) {
+                    return;
+                }
+
+                API.deleteFile(fileId)
+                    .done(function() {
+                        AppState.courseFiles = AppState.courseFiles.filter(f => f.id != fileId);
+                        CourseManager.renderCourseFiles();
+                        MessageHandler.show('File removed successfully!');
+                    });
+            } else {
+                // Remove from temporary list
+                AppState.courseFiles.splice(tempIndex, 1);
+                CourseManager.renderCourseFiles();
+            }
+        },
+
+        loadCourseFiles: function(courseId) {
+            API.getCourse(courseId)
+                .done(function(data) {
+                    AppState.courseFiles = (data.course && data.course.files) ? data.course.files : [];
+                    CourseManager.renderCourseFiles();
+                })
+                .fail(function() {
+                    AppState.courseFiles = [];
+                    CourseManager.renderCourseFiles();
+                });
+        },
+
+        uploadPendingFiles: function(courseId) {
+            const filesToUpload = AppState.courseFiles.filter(f => f.file);
+            if (filesToUpload.length === 0) {
+                return $.Deferred().resolve();
+            }
+
+            const uploadPromises = filesToUpload.map(function(fileData) {
+                const formData = new FormData();
+                formData.append('file', fileData.file);
+                formData.append('file_type', fileData.file_type);
+                formData.append('description', fileData.description);
+
+                return $.ajax({
+                    url: `/api/courses/${courseId}/upload`,
+                    method: 'POST',
+                    data: formData,
+                    processData: false,
+                    contentType: false
+                });
+            });
+
+            return $.when.apply($, uploadPromises);
+        },
+
         viewCourse: function(courseId) {
             API.getCourse(courseId)
                 .done(function(data) {
@@ -718,6 +1344,75 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                         $('#course-view-description').html(`<h3>Description</h3><p>${$('<div>').text(course.description).html()}</p>`).show();
                     } else {
                         $('#course-view-description').hide();
+                    }
+
+                    // Render course sections
+                    if (course.sections && course.sections.length > 0) {
+                        const $sectionsContainer = $('#course-sections-container').empty();
+
+                        course.sections.forEach(function(section) {
+                            const $section = $('<div>').addClass('course-section');
+
+                            // Section header
+                            $section.append(`<h3>Section ${section.section_number}: ${$('<div>').text(section.title).html()}</h3>`);
+
+                            // Section description
+                            if (section.description) {
+                                $section.append(`<p>${$('<div>').text(section.description).html()}</p>`);
+                            }
+
+                            // Documents section
+                            if (section.documents && section.documents.length > 0) {
+                                const $docsDiv = $('<div>').addClass('section-documents');
+                                $docsDiv.append('<h4>Documents</h4>');
+
+                                section.documents.forEach(function(doc) {
+                                    const safeFilename = $('<div>').text(doc.filename).html();
+                                    const safeDescription = doc.description ? $('<div>').text(doc.description).html() : '';
+
+                                    const $docItem = $(`
+                                        <div class="section-file-item" onclick="PDFViewer.open(${doc.id}, '${safeFilename}')" style="cursor: pointer;">
+                                            <div class="section-file-icon">📄</div>
+                                            <div class="section-file-info">
+                                                <div class="section-file-name">${safeFilename}</div>
+                                                ${safeDescription ? `<div class="section-file-description">${safeDescription}</div>` : ''}
+                                            </div>
+                                        </div>
+                                    `);
+                                    $docsDiv.append($docItem);
+                                });
+
+                                $section.append($docsDiv);
+                            }
+
+                            // Audio section
+                            if (section.audio && section.audio.length > 0) {
+                                const $audioDiv = $('<div>').addClass('section-audio');
+                                $audioDiv.append('<h4>Audio</h4>');
+
+                                section.audio.forEach(function(audio) {
+                                    const safeFilename = $('<div>').text(audio.filename).html();
+                                    const safeDescription = audio.description ? $('<div>').text(audio.description).html() : '';
+
+                                    const $audioItem = $(`
+                                        <div class="section-file-item" onclick="AudioPlayer.open(${audio.id}, '${safeFilename}')" style="cursor: pointer;">
+                                            <div class="section-file-icon">🎵</div>
+                                            <div class="section-file-info">
+                                                <div class="section-file-name">${safeFilename}</div>
+                                                ${safeDescription ? `<div class="section-file-description">${safeDescription}</div>` : ''}
+                                            </div>
+                                        </div>
+                                    `);
+                                    $audioDiv.append($audioItem);
+                                });
+
+                                $section.append($audioDiv);
+                            }
+
+                            $sectionsContainer.append($section);
+                        });
+                    } else {
+                        $('#course-sections-container').empty();
                     }
 
                     if (course.lyrics) {
@@ -732,9 +1427,9 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                         $('#course-view-audio').hide();
                     }
 
-                    // Keep backward compatibility with content_richtext
-                    if (course.content_richtext && !course.lyrics && !course.audio) {
-                        $('#course-view-content').html(`<h3>Content</h3><div class="course-content">${course.content_richtext}</div>`).show();
+                    // Display course content if available
+                    if (course.content_richtext && course.content_richtext.trim() !== '' && course.content_richtext !== '<p><br></p>') {
+                        $('#course-view-content').html(`<h3>Course Content</h3><div class="course-content ql-editor">${course.content_richtext}</div>`).show();
                     } else {
                         $('#course-view-content').hide();
                     }
@@ -742,12 +1437,22 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                     if (course.files && course.files.length > 0) {
                         const $filesList = $('#course-view-files-list').empty();
                         course.files.forEach(function(file) {
+                            const fileTypeIcon = file.file_type === 'audio' ? '🎵' : '📄';
+                            const fileTypeName = file.file_type === 'audio' ? 'Audio' : 'PDF';
+                            const safeFilename = $('<div>').text(file.filename).html();
+                            const safeDescription = file.description ? $('<div>').text(file.description).html() : '';
+
+                            const clickHandler = file.file_type === 'audio'
+                                ? `AudioPlayer.open(${file.id}, '${safeFilename}')`
+                                : `PDFViewer.open(${file.id}, '${safeFilename}')`;
+
                             const $fileItem = $(`
-                                <div class="file-item">
-                                    <a href="${API.getFileDownloadUrl(file.id)}" target="_blank">
-                                        📄 ${$('<div>').text(file.original_filename).html()}
-                                    </a>
-                                    <span class="file-size">(${Math.round(file.file_size / 1024)} KB)</span>
+                                <div class="uploaded-file-item" style="cursor: pointer;" onclick="${clickHandler}">
+                                    <div class="uploaded-file-info">
+                                        <div class="uploaded-file-name">${fileTypeIcon} ${safeFilename}</div>
+                                        ${safeDescription ? `<div class="uploaded-file-description">${safeDescription}</div>` : ''}
+                                        <div class="uploaded-file-meta">Type: ${fileTypeName}</div>
+                                    </div>
                                 </div>
                             `);
                             $filesList.append($fileItem);
@@ -766,77 +1471,6 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
 
         hideCourseView: function() {
             $('#course-view-modal').fadeOut(300);
-        },
-
-        uploadFile: function() {
-            const file = $('#course-file-input')[0].files[0];
-            if (!file) return;
-
-            if (!AppState.editingCourse) {
-                ErrorHandler.show({ message: 'Please save the course first before uploading files', type: 'Validation Error' });
-                return;
-            }
-
-            $('#save-course-btn').prop('disabled', true).text('Uploading...');
-
-            API.uploadFile(AppState.editingCourse, file)
-                .done(function(result) {
-                    MessageHandler.show('File uploaded successfully!');
-                    $('#course-file-input').val('');
-
-                    // Reload course files
-                    API.getCourse(AppState.editingCourse).done(function(data) {
-                        CourseManager.renderCourseFiles(data.course.files || []);
-                    });
-                })
-                .fail(function(xhr) {
-                    ErrorHandler.show({
-                        message: xhr.responseJSON?.error || 'File upload failed',
-                        type: 'Upload Error'
-                    });
-                })
-                .always(function() {
-                    $('#save-course-btn').prop('disabled', false).text('Save Course');
-                });
-        },
-
-        deleteFile: function(fileId) {
-            if (!confirm('Are you sure you want to delete this file?')) {
-                return;
-            }
-
-            API.deleteFile(fileId)
-                .done(function() {
-                    MessageHandler.show('File deleted successfully!');
-
-                    // Reload course files
-                    if (AppState.editingCourse) {
-                        API.getCourse(AppState.editingCourse).done(function(data) {
-                            CourseManager.renderCourseFiles(data.course.files || []);
-                        });
-                    }
-                })
-                .fail(function() {
-                    // Error already shown
-                });
-        },
-
-        renderCourseFiles: function(files) {
-            const $filesList = $('#course-files-list').empty();
-
-            files.forEach(function(file) {
-                const $fileItem = $(`
-                    <div class="file-item">
-                        <a href="${API.getFileDownloadUrl(file.id)}" target="_blank">
-                            📄 ${$('<div>').text(file.original_filename).html()}
-                        </a>
-                        <button class="btn btn-danger btn-sm delete-file-btn" data-file-id="${file.id}">
-                            Delete
-                        </button>
-                    </div>
-                `);
-                $filesList.append($fileItem);
-            });
         },
 
         showAssignmentModal: function(courseId, courseTitle) {
@@ -951,16 +1585,99 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
                 ErrorHandler.copyToClipboard();
             });
 
-            // Assignment modal handlers
-            $('#cancel-assignment').on('click', function() {
+            // Assignment modal handlers (both X button and Cancel button)
+            $('#cancel-assignment, .cancel-assignment-btn').on('click', function() {
                 CourseManager.hideAssignmentModal();
             });
 
             $('#save-assignment-btn').on('click', function() {
                 CourseManager.saveAssignment();
             });
+
+            // PDF Viewer handlers
+            $('#close-pdf-viewer, #close-pdf-viewer-btn').on('click', function() {
+                PDFViewer.close();
+            });
+
+            // Audio Player handlers
+            $('#close-audio-player, #close-audio-player-btn').on('click', function() {
+                AudioPlayer.close();
+            });
         }
     };
+
+    // ==================== PDF Viewer ====================
+    const PDFViewer = {
+        open: function(fileId, filename) {
+            $('#pdf-viewer-title').text(filename || 'Document Viewer');
+            $('#pdf-viewer-modal').fadeIn(300);
+
+            // Fetch the actual file URL from the server
+            $.ajax({
+                url: `${API_BASE}/files/${fileId}/url`,
+                method: 'GET',
+                success: function(response) {
+                    $('#pdf-viewer-iframe').attr('src', response.url);
+                },
+                error: function() {
+                    ErrorHandler.show({ message: 'Failed to load PDF', type: 'File Error' });
+                    PDFViewer.close();
+                }
+            });
+        },
+        close: function() {
+            $('#pdf-viewer-modal').fadeOut(300);
+            setTimeout(function() {
+                $('#pdf-viewer-iframe').attr('src', ''); // Clear iframe after fade
+            }, 300);
+        }
+    };
+
+    // ==================== Audio Player ====================
+    const AudioPlayer = {
+        open: function(fileId, filename) {
+            const fileExt = filename.toLowerCase().split('.').pop();
+            let mimeType = 'audio/mpeg'; // default
+
+            if (fileExt === 'mp3') mimeType = 'audio/mpeg';
+            else if (fileExt === 'mp4') mimeType = 'audio/mp4';
+            else if (fileExt === 'wav') mimeType = 'audio/wav';
+            else if (fileExt === 'ogg') mimeType = 'audio/ogg';
+            else if (fileExt === 'm4a') mimeType = 'audio/mp4';
+            else if (fileExt === 'aac') mimeType = 'audio/aac';
+            else if (fileExt === 'flac') mimeType = 'audio/flac';
+
+            $('#audio-player-title').text(filename || 'Audio Player');
+            $('#audio-player-modal').fadeIn(300);
+
+            // Fetch the actual file URL from the server
+            $.ajax({
+                url: `${API_BASE}/files/${fileId}/url`,
+                method: 'GET',
+                success: function(response) {
+                    $('#audio-source').attr('src', response.url).attr('type', mimeType);
+                    $('#audio-player')[0].load();
+                    $('#audio-info').html('<p><strong>File:</strong> ' + (filename || 'Unknown') + '</p>');
+                },
+                error: function() {
+                    ErrorHandler.show({ message: 'Failed to load audio', type: 'File Error' });
+                    AudioPlayer.close();
+                }
+            });
+        },
+        close: function() {
+            const player = $('#audio-player')[0];
+            player.pause();
+            $('#audio-player-modal').fadeOut(300);
+            setTimeout(function() {
+                $('#audio-source').attr('src', '');
+            }, 300);
+        }
+    };
+
+    // Make PDFViewer and AudioPlayer globally accessible
+    window.PDFViewer = PDFViewer;
+    window.AudioPlayer = AudioPlayer;
 
     // ==================== Global Error Handlers ====================
     window.onerror = function(message, source, lineno, colno, error) {
@@ -1063,17 +1780,27 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
             if (typeof Auth !== 'undefined' && Auth.init) {
                 Auth.init();
             }
-            
+
             if (typeof CourseManager !== 'undefined' && CourseManager.init) {
                 CourseManager.init();
             }
-            
+
             if (typeof ModalHandlers !== 'undefined' && ModalHandlers.init) {
                 ModalHandlers.init();
             }
-            
+
+            // Initialize AI Chat for students
+            if (typeof AIChat !== 'undefined' && AIChat.init) {
+                AIChat.init();
+            }
+
+            // Initialize Dictionary Manager for admins
+            if (typeof DictionaryManager !== 'undefined' && DictionaryManager.init) {
+                DictionaryManager.init();
+            }
+
             console.log('Application initialization completed successfully');
-            
+
         } catch (error) {
             console.error('Error during application initialization:', error);
             // Don't show error widget during init as it might not be ready

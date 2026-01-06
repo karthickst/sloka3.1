@@ -259,8 +259,6 @@ grep "FAILED" logs/all.log
 grep "user@example.com" logs/all.log
 ```
 
-See [LOGGING_GUIDE.md](LOGGING_GUIDE.md) for complete documentation.
-
 ## Error Handling
 
 The application includes a comprehensive error widget that:
@@ -270,8 +268,6 @@ The application includes a comprehensive error widget that:
 - 🔍 Shows stack traces and server responses
 - ⚡ Captures global JavaScript errors
 - 🌐 Handles network and API errors
-
-See [ERROR_WIDGET_GUIDE.md](ERROR_WIDGET_GUIDE.md) for complete documentation.
 
 ## Configuration
 
@@ -312,8 +308,6 @@ vercel
    - `SECRET_KEY`
    - `FLASK_ENV=production`
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for complete deployment guide.
-
 ### Important Production Notes
 
 - **Database**: PostgreSQL required for production data persistence.
@@ -324,7 +318,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for complete deployment guide.
 
 ### Working with GitHub Copilot
 
-This project includes comprehensive Copilot instructions in `.github/copilot-instructions.md`. When using GitHub Copilot in VS Code:
+When using GitHub Copilot in VS Code:
 
 1. Copilot will understand the project architecture
 2. Code suggestions will follow existing patterns
@@ -469,11 +463,7 @@ This project is provided as-is for educational purposes.
 
 For issues or questions:
 1. Check the logs in `logs/all.log`
-2. Review documentation:
-   - [LOGGING_GUIDE.md](LOGGING_GUIDE.md)
-   - [ERROR_WIDGET_GUIDE.md](ERROR_WIDGET_GUIDE.md)
-   - [DEPLOYMENT.md](DEPLOYMENT.md)
-   - [.github/copilot-instructions.md](.github/copilot-instructions.md)
+2. Review this README for configuration and usage details
 
 ## Credits
 

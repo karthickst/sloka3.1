@@ -79,6 +79,20 @@ def init_database():
             )
         ''')
 
+        # Create course_sections table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS course_sections (
+                id SERIAL PRIMARY KEY,
+                course_id INTEGER NOT NULL,
+                section_number INTEGER NOT NULL,
+                title VARCHAR(255) NOT NULL,
+                description TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE,
+                UNIQUE(course_id, section_number)
+            )
+        ''')
+
         # Create assigned_courses table (many-to-many relationship)
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS assigned_courses (
@@ -97,12 +111,106 @@ def init_database():
             CREATE TABLE IF NOT EXISTS files (
                 id SERIAL PRIMARY KEY,
                 course_id INTEGER NOT NULL,
+                section_id INTEGER,
                 filename VARCHAR(255) NOT NULL,
                 file_path VARCHAR(255) NOT NULL,
+                file_type VARCHAR(50),
                 uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE
+                FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE,
+                FOREIGN KEY (section_id) REFERENCES course_sections(id) ON DELETE CASCADE
             )
         ''')
+
+        # Add description column to files table if it doesn't exist
+        cursor.execute('''
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name='files' AND column_name='description'
+                ) THEN
+                    ALTER TABLE files ADD COLUMN description TEXT;
+                END IF;
+            END $$;
+        ''')
+
+        # Create server_instance table to track server restarts
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS server_instance (
+                id SERIAL PRIMARY KEY,
+                instance_id VARCHAR(64) UNIQUE NOT NULL,
+                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        # Create sessions table for server-side session tracking
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                session_token VARCHAR(64) UNIQUE NOT NULL,
+                instance_id VARCHAR(64) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_activity TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                expires_at TIMESTAMP NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        ''')
+
+        # Create index for faster session lookups
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_sessions_token
+            ON user_sessions(session_token)
+        ''')
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_sessions_user
+            ON user_sessions(user_id)
+        ''')
+
+        # Create Sanskrit dictionary table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS sanskrit_dictionary (
+                id SERIAL PRIMARY KEY,
+                english_word VARCHAR(255) UNIQUE NOT NULL,
+                sanskrit_word VARCHAR(255) NOT NULL,
+                transliteration VARCHAR(255),
+                meaning TEXT,
+                category VARCHAR(100),
+                added_by INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (added_by) REFERENCES users(id) ON DELETE SET NULL
+            )
+        ''')
+
+        # Create index for faster dictionary lookups
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_dict_english
+            ON sanskrit_dictionary(english_word)
+        ''')
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_dict_category
+            ON sanskrit_dictionary(category)
+        ''')
+
+        # Generate new server instance ID and clean up old sessions
+        import uuid
+        instance_id = str(uuid.uuid4())
+
+        # Insert new server instance
+        cursor.execute('''
+            INSERT INTO server_instance (instance_id, started_at)
+            VALUES (%s, CURRENT_TIMESTAMP)
+        ''', [instance_id])
+
+        # Delete sessions from previous server instances (invalidate on restart)
+        cursor.execute('''
+            DELETE FROM user_sessions
+            WHERE instance_id != %s OR expires_at < CURRENT_TIMESTAMP
+        ''', [instance_id])
+
+        logger.info(f"🔐 New server instance: {instance_id[:8]}...")
+        logger.info(f"🧹 Invalidated sessions from previous server instances")
 
         # Check if sample data already exists
         cursor.execute('SELECT COUNT(*) FROM users')
@@ -112,8 +220,8 @@ def init_database():
             logger.info("📦 Creating sample data...")
             
             # Add sample admin and students
-            admin_pass = generate_password_hash('admin123', method='pbkdf2:sha256')
-            student1_pass = generate_password_hash('student123', method='pbkdf2:sha256') 
+            admin_pass = generate_password_hash('admin!123', method='pbkdf2:sha256')
+            student1_pass = generate_password_hash('student123', method='pbkdf2:sha256')
             student2_pass = generate_password_hash('student123', method='pbkdf2:sha256')
 
             cursor.execute('''
@@ -123,7 +231,7 @@ def init_database():
                     (%s, %s, 'student'),
                     (%s, %s, 'student')
             ''', [
-                'admin@example.com', admin_pass,
+                'admin@saikalpataru.com', admin_pass,
                 'student1@example.com', student1_pass,
                 'student2@example.com', student2_pass
             ])
@@ -151,9 +259,9 @@ def init_database():
                 ''', [course_id])
 
             logger.info("✅ Sample data created:")
-            logger.info("   👨‍💼 Admin: admin@example.com / admin123")
+            logger.info("   👨‍💼 Admin: admin@saikalpataru.com / admin!123")
             logger.info("   👨‍🎓 Student1: student1@example.com / student123")
-            logger.info("   👨‍🎓 Student2: student2@example.com / student2123")
+            logger.info("   👨‍🎓 Student2: student2@example.com / student123")
             logger.info("   📚 Sample course assigned to students")
             
         else:
@@ -177,11 +285,6 @@ def init_database():
 def ensure_tables_exist():
     """Ensure all required database tables exist"""
     return init_database()
-
-def get_unified_db_path():
-    """Return database connection info for compatibility"""
-    database_url = os.environ.get('DATABASE_URL', 'PostgreSQL via DATABASE_URL')
-    return database_url
 
 def execute_query(query, params=None, fetch_one=False, fetch_all=None):
     """
@@ -233,15 +336,86 @@ def execute_query(query, params=None, fetch_one=False, fetch_all=None):
             conn.close()
         raise
 
-def use_postgres():
-    """Always return True since we only use PostgreSQL now"""
-    return True
+def get_current_instance_id():
+    """Get the current server instance ID"""
+    result = execute_query(
+        'SELECT instance_id FROM server_instance ORDER BY started_at DESC LIMIT 1',
+        fetch_one=True
+    )
+    return result['instance_id'] if result else None
+
+def create_session(user_id, session_token, session_lifetime_seconds=3600):
+    """Create a new session in the database"""
+    import uuid
+    from datetime import datetime, timedelta
+
+    instance_id = get_current_instance_id()
+    if not instance_id:
+        raise Exception("No server instance found")
+
+    expires_at = datetime.now() + timedelta(seconds=session_lifetime_seconds)
+
+    execute_query('''
+        INSERT INTO user_sessions (user_id, session_token, instance_id, expires_at)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (session_token) DO UPDATE
+        SET last_activity = CURRENT_TIMESTAMP,
+            expires_at = EXCLUDED.expires_at
+    ''', [user_id, session_token, instance_id, expires_at])
+
+    logger.debug(f"Session created for user {user_id}")
+
+def validate_session(session_token):
+    """
+    Validate a session token against the database
+    Returns user_id if valid, None otherwise
+    """
+    result = execute_query('''
+        SELECT s.user_id, s.instance_id, s.expires_at
+        FROM user_sessions s
+        WHERE s.session_token = %s
+        AND s.expires_at > CURRENT_TIMESTAMP
+    ''', [session_token], fetch_one=True)
+
+    if not result:
+        return None
+
+    # Check if session belongs to current server instance
+    current_instance = get_current_instance_id()
+    if result['instance_id'] != current_instance:
+        logger.debug(f"Session from old server instance, invalidating")
+        delete_session(session_token)
+        return None
+
+    # Update last activity
+    execute_query('''
+        UPDATE user_sessions
+        SET last_activity = CURRENT_TIMESTAMP
+        WHERE session_token = %s
+    ''', [session_token])
+
+    return result['user_id']
+
+def delete_session(session_token):
+    """Delete a session from the database"""
+    execute_query('''
+        DELETE FROM user_sessions
+        WHERE session_token = %s
+    ''', [session_token])
+    logger.debug(f"Session deleted")
+
+def cleanup_expired_sessions():
+    """Clean up expired sessions (can be called periodically)"""
+    execute_query('''
+        DELETE FROM user_sessions
+        WHERE expires_at < CURRENT_TIMESTAMP
+    ''')
 
 if __name__ == '__main__':
     logger.info("🗄️  Database mode: PostgreSQL (Vercel)")
     database_url = os.environ.get('DATABASE_URL', 'Not configured')
     logger.info(f"   Connection: {database_url[:50]}...")
-    
+
     try:
         init_database()
         logger.info("✅ Database test successful")

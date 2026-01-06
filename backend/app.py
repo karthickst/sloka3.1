@@ -5,7 +5,10 @@ import os
 import time
 import json
 import traceback
-from backend.database import get_connection, init_database, use_postgres, execute_query
+from backend.database import (
+    get_connection, init_database, execute_query,
+    create_session, validate_session, delete_session, cleanup_expired_sessions
+)
 from backend.auth import login_required, admin_required, verify_user, get_current_user
 from backend.config import get_config
 from backend.logger import (
@@ -147,15 +150,30 @@ def login():
         if user:
             # Clear any existing session first
             session.clear()
-            
+
+            # Generate secure session token
+            import uuid
+            import hashlib
+            session_token = hashlib.sha256(str(uuid.uuid4()).encode()).hexdigest()
+
+            # Store in Flask session
             session['user_id'] = user['id']
             session['email'] = user['email']
             session['role'] = user['role']
+            session['session_token'] = session_token
             session.permanent = True
 
             # Verify session was set correctly (serverless protection)
             if session.get('user_id') != user['id']:
                 logger.error(f"Session verification failed for {email}")
+                return jsonify({'error': 'Login failed due to session error'}), 500
+
+            # Create server-side session in database
+            try:
+                create_session(user['id'], session_token, app.config['PERMANENT_SESSION_LIFETIME'])
+            except Exception as e:
+                logger.error(f"Failed to create server-side session: {str(e)}")
+                session.clear()
                 return jsonify({'error': 'Login failed due to session error'}), 500
 
             log_authentication('LOGIN', email, True)
@@ -239,14 +257,29 @@ def signup():
 
         # Clear any existing session first, then auto-login after signup
         session.clear()
+
+        # Generate secure session token
+        import uuid
+        import hashlib
+        session_token = hashlib.sha256(str(uuid.uuid4()).encode()).hexdigest()
+
         session['user_id'] = user_id
         session['email'] = email
         session['role'] = 'student'
+        session['session_token'] = session_token
         session.permanent = True
 
         # Verify session was set correctly (serverless protection)
         if session.get('user_id') != user_id:
             logger.error(f"Session verification failed after signup for {email}")
+            return jsonify({'error': 'Account created but login failed'}), 500
+
+        # Create server-side session in database
+        try:
+            create_session(user_id, session_token, app.config['PERMANENT_SESSION_LIFETIME'])
+        except Exception as e:
+            logger.error(f"Failed to create server-side session: {str(e)}")
+            session.clear()
             return jsonify({'error': 'Account created but login failed'}), 500
 
         log_authentication('SIGNUP', email, True)
@@ -272,16 +305,28 @@ def logout():
         user_info = get_user_info()
         logger.info(f"Logout request | User: {user_info['email']}")
 
+        # Delete server-side session if it exists
+        session_token = session.get('session_token')
+        if session_token:
+            try:
+                delete_session(session_token)
+                logger.debug("Server-side session deleted")
+            except Exception as e:
+                logger.warning(f"Failed to delete server-side session: {str(e)}")
+
         log_session_activity('END', f"User logged out")
         session.clear()
 
         logger.info(f"✓ Logout successful | User: {user_info['email']}")
         return jsonify({'message': 'Logged out successfully'})
-    
+
     except Exception as e:
         log_exception("Logout error", e)
         # Still clear session even if logging fails
         try:
+            session_token = session.get('session_token')
+            if session_token:
+                delete_session(session_token)
             session.clear()
         except:
             pass
@@ -289,23 +334,52 @@ def logout():
 
 @app.route('/api/check-auth', methods=['GET'])
 def check_auth():
-    """Check if user is authenticated - Ultra-robust version with serverless fixes"""
+    """Check if user is authenticated - Enhanced with server-side session validation"""
     response_data = {'authenticated': False}
-    
+
     try:
+        # Clean up expired sessions periodically
+        try:
+            cleanup_expired_sessions()
+        except:
+            pass
+
         # Check if Flask session object exists
         if not hasattr(request, 'environ') or session is None:
             return jsonify(response_data), 200
-        
+
         # Safely check session contents
         session_dict = None
         try:
             session_dict = dict(session)
         except:
             return jsonify(response_data), 200
-        
-        # Check if user_id exists in session
-        if not session_dict or 'user_id' not in session_dict:
+
+        # Check if user_id and session_token exist in session
+        if not session_dict or 'user_id' not in session_dict or 'session_token' not in session_dict:
+            return jsonify(response_data), 200
+
+        # Validate session token against database
+        session_token = session_dict.get('session_token')
+        try:
+            validated_user_id = validate_session(session_token)
+            if not validated_user_id:
+                # Session invalid (expired, from old server instance, or doesn't exist)
+                session.clear()
+                return jsonify({
+                    'authenticated': False,
+                    'error': 'session_expired',
+                    'message': 'Your session has expired. Please login again.'
+                }), 200
+
+            # Verify user_id matches
+            if validated_user_id != session_dict.get('user_id'):
+                logger.warning(f"Session user_id mismatch: session={session_dict.get('user_id')}, db={validated_user_id}")
+                session.clear()
+                return jsonify(response_data), 200
+        except Exception as e:
+            logger.error(f"Session validation error: {str(e)}")
+            session.clear()
             return jsonify(response_data), 200
         
         # Extract values with multiple fallbacks
@@ -568,111 +642,6 @@ def get_me():
     user = get_current_user()
     return jsonify({'user': user})
 
-# ============= JSON Backup Endpoints =============
-
-# ============= Admin Data Viewer Endpoints =============
-
-@app.route('/api/admin/data/users', methods=['GET'])
-@admin_required
-def get_all_users_admin():
-    """Get all users for admin data viewer (admin only)"""
-    try:
-        users = execute_query('''
-            SELECT id, email, role, created_at
-            FROM users
-            ORDER BY id
-        ''', fetch_all=True)
-        
-        # Handle case where no users exist
-        if not users:
-            users = []
-        
-        result = []
-        for user in users:
-            result.append({
-                'id': user['id'],
-                'email': user['email'],
-                'role': user['role'],
-                'created_at': str(user['created_at']) if user['created_at'] else None
-            })
-        
-        return jsonify({'users': result})
-        
-    except Exception as e:
-        logger.error(f"Admin users data error: {str(e)}")
-        return jsonify({'error': f'Failed to get users data: {str(e)}'}), 500
-
-@app.route('/api/admin/data/assignments', methods=['GET'])
-@admin_required
-def get_all_assignments_admin():
-    """Get all assignments for admin data viewer (admin only)"""
-    try:
-        assignments = execute_query('''
-            SELECT ac.id, ac.user_id, ac.course_id, u.email, c.title
-            FROM assigned_courses ac
-            JOIN users u ON ac.user_id = u.id
-            JOIN courses c ON ac.course_id = c.id
-            ORDER BY ac.id
-        ''', fetch_all=True)
-        
-        # Handle case where no assignments exist
-        if not assignments:
-            assignments = []
-        
-        result = []
-        for assignment in assignments:
-            result.append({
-                'id': assignment['id'],
-                'user_id': assignment['user_id'],
-                'course_id': assignment['course_id'],
-                'user_email': assignment['email'],
-                'course_title': assignment['title']
-            })
-        
-        return jsonify({'assignments': result})
-        
-    except Exception as e:
-        logger.error(f"Admin assignments data error: {str(e)}")
-        return jsonify({'error': f'Failed to get assignments data: {str(e)}'}), 500
-
-@app.route('/api/admin/data/files', methods=['GET'])
-@admin_required
-def get_all_files_admin():
-    """Get all files for admin data viewer (admin only)"""
-    try:
-        files = execute_query('''
-            SELECT f.id, f.course_id, f.filename, f.file_path, c.title
-            FROM files f
-            JOIN courses c ON f.course_id = c.id
-            ORDER BY f.id
-        ''', fetch_all=True)
-        
-        # Handle case where no files exist
-        if not files:
-            files = []
-        
-        result = []
-        for file in files:
-            # Check if file exists and get size
-            file_exists = os.path.exists(file['file_path']) if file['file_path'] else False
-            file_size = os.path.getsize(file['file_path']) if file_exists else 0
-            
-            result.append({
-                'id': file['id'],
-                'course_id': file['course_id'],
-                'filename': file['filename'],
-                'file_path': file['file_path'],
-                'course_title': file['title'],
-                'file_exists': file_exists,
-                'file_size_bytes': file_size
-            })
-        
-        return jsonify({'files': result})
-        
-    except Exception as e:
-        logger.error(f"Admin files data error: {str(e)}")
-        return jsonify({'error': f'Failed to get files data: {str(e)}'}), 500
-
 # ============= Course Endpoints =============
 
 @app.route('/api/courses', methods=['GET'])
@@ -715,13 +684,13 @@ def get_courses():
             'file_count': files['count'] if files else 0
         })
 
-    return jsonify(course_list)
+    return jsonify({'courses': course_list})
 
 @app.route('/api/courses/<int:course_id>', methods=['GET'])
 @login_required
 def get_course(course_id):
-    """Get a single course with files"""
-    
+    """Get a single course with sections and files"""
+
     # Check if student has access to this course
     if session.get('role') == 'student':
         access = execute_query('''
@@ -741,15 +710,53 @@ def get_course(course_id):
     if not course:
         return jsonify({'error': 'Course not found'}), 404
 
-    files = execute_query('''
-        SELECT id, filename, file_path
-        FROM files
+    # Get sections for this course
+    sections = execute_query('''
+        SELECT id, section_number, title, description, created_at
+        FROM course_sections
         WHERE course_id = %s
+        ORDER BY section_number
     ''', [course_id], fetch_all=True)
 
-    # Handle case where no files exist
-    if not files:
-        files = []
+    # Get files for each section
+    sections_with_files = []
+    if sections:
+        for section in sections:
+            files = execute_query('''
+                SELECT id, filename, file_path, file_type, description
+                FROM files
+                WHERE section_id = %s
+                ORDER BY file_type, filename
+            ''', [section['id']], fetch_all=True)
+
+            # Separate files by type
+            documents = [{
+                'id': f['id'],
+                'filename': f['filename'],
+                'description': f.get('description', '')
+            } for f in (files or []) if f.get('file_type') == 'document']
+
+            audio = [{
+                'id': f['id'],
+                'filename': f['filename'],
+                'description': f.get('description', '')
+            } for f in (files or []) if f.get('file_type') == 'audio']
+
+            sections_with_files.append({
+                'id': section['id'],
+                'section_number': section['section_number'],
+                'title': section['title'],
+                'description': section['description'],
+                'documents': documents,
+                'audio': audio
+            })
+
+    # Also get course-level files for backward compatibility
+    course_files = execute_query('''
+        SELECT id, filename, file_path, file_type, description
+        FROM files
+        WHERE course_id = %s AND section_id IS NULL
+    ''', [course_id], fetch_all=True)
 
     result = {
         'id': course['id'],
@@ -759,7 +766,13 @@ def get_course(course_id):
         'lyrics': course['lyrics'],
         'audio': course['audio'],
         'created_at': str(course['created_at']),
-        'files': [{'id': f['id'], 'filename': f['filename'], 'file_path': f['file_path']} for f in files]
+        'sections': sections_with_files,
+        'files': [{
+            'id': f['id'],
+            'filename': f['filename'],
+            'file_type': f.get('file_type', 'document'),
+            'description': f.get('description', '')
+        } for f in (course_files or [])]
     }
 
     return jsonify({'course': result})
@@ -902,6 +915,133 @@ def delete_course(course_id):
         logger.error(f"✗ Failed to delete course | ID: {course_id} | Error: {str(e)}")
         return jsonify({'error': f'Failed to delete course: {str(e)}'}), 500
 
+# ============= Course Section Endpoints =============
+
+@app.route('/api/courses/<int:course_id>/sections', methods=['POST'])
+@admin_required
+def create_section(course_id):
+    """Create a new section for a course (admin only)"""
+    logger.info(f"Creating section for course | Course ID: {course_id}")
+
+    try:
+        data = request.get_json()
+        section_number = data.get('section_number')
+        title = data.get('title')
+        description = data.get('description', '')
+
+        if not title:
+            return jsonify({'error': 'Section title is required'}), 400
+
+        # Auto-increment section_number if not provided
+        if not section_number:
+            result = execute_query(
+                'SELECT COALESCE(MAX(section_number), 0) + 1 as next_number FROM course_sections WHERE course_id = %s',
+                [course_id],
+                fetch_one=True
+            )
+            section_number = result['next_number']
+
+        log_database_operation('INSERT', 'course_sections', f'Course: {course_id}, Section: {section_number}')
+        result = execute_query('''
+            INSERT INTO course_sections (course_id, section_number, title, description)
+            VALUES (%s, %s, %s, %s)
+            RETURNING id
+        ''', [course_id, section_number, title, description], fetch_one=True)
+
+        section_id = result['id']
+        logger.info(f"✓ Section created | Course ID: {course_id} | Section ID: {section_id}")
+
+        return jsonify({'message': 'Section created successfully', 'section_id': section_id}), 201
+
+    except Exception as e:
+        logger.error(f"✗ Failed to create section | Course ID: {course_id} | Error: {str(e)}")
+        return jsonify({'error': f'Failed to create section: {str(e)}'}), 500
+
+@app.route('/api/courses/<int:course_id>/sections/<int:section_id>', methods=['PUT'])
+@admin_required
+def update_section(course_id, section_id):
+    """Update a course section (admin only)"""
+    logger.info(f"Updating section | Course ID: {course_id} | Section ID: {section_id}")
+
+    try:
+        data = request.get_json()
+        title = data.get('title')
+        description = data.get('description', '')
+
+        if not title:
+            return jsonify({'error': 'Section title is required'}), 400
+
+        # Verify section belongs to this course
+        section = execute_query(
+            'SELECT id FROM course_sections WHERE id = %s AND course_id = %s',
+            [section_id, course_id],
+            fetch_one=True
+        )
+
+        if not section:
+            return jsonify({'error': 'Section not found'}), 404
+
+        log_database_operation('UPDATE', 'course_sections', f'Section ID: {section_id}')
+        execute_query('''
+            UPDATE course_sections
+            SET title = %s, description = %s
+            WHERE id = %s
+        ''', [title, description, section_id])
+
+        logger.info(f"✓ Section updated | Section ID: {section_id}")
+        return jsonify({'message': 'Section updated successfully'})
+
+    except Exception as e:
+        logger.error(f"✗ Failed to update section | Section ID: {section_id} | Error: {str(e)}")
+        return jsonify({'error': f'Failed to update section: {str(e)}'}), 500
+
+@app.route('/api/courses/<int:course_id>/sections/<int:section_id>', methods=['DELETE'])
+@admin_required
+def delete_section(course_id, section_id):
+    """Delete a course section (admin only)"""
+    logger.info(f"Deleting section | Course ID: {course_id} | Section ID: {section_id}")
+
+    try:
+        # Verify section belongs to this course
+        section = execute_query(
+            'SELECT id, title FROM course_sections WHERE id = %s AND course_id = %s',
+            [section_id, course_id],
+            fetch_one=True
+        )
+
+        if not section:
+            return jsonify({'error': 'Section not found'}), 404
+
+        # Delete section files from filesystem
+        files = execute_query(
+            'SELECT id, file_path FROM files WHERE section_id = %s',
+            [section_id],
+            fetch_all=True
+        )
+
+        for file in files or []:
+            try:
+                if os.path.exists(file['file_path']):
+                    os.remove(file['file_path'])
+                    log_file_operation('DELETE', file['file_path'], f'Section deletion cleanup')
+            except Exception as e:
+                logger.warning(f"Failed to delete file: {file['file_path']} | Error: {str(e)}")
+
+        # Delete files from database (cascade will handle this, but explicit for logging)
+        log_database_operation('DELETE', 'files', f'All files for section: {section_id}')
+        execute_query('DELETE FROM files WHERE section_id = %s', [section_id])
+
+        # Delete the section
+        log_database_operation('DELETE', 'course_sections', f'Section ID: {section_id}')
+        execute_query('DELETE FROM course_sections WHERE id = %s', [section_id])
+
+        logger.info(f"✓ Section deleted | Section ID: {section_id} | Title: {section['title']}")
+        return jsonify({'message': 'Section deleted successfully'})
+
+    except Exception as e:
+        logger.error(f"✗ Failed to delete section | Section ID: {section_id} | Error: {str(e)}")
+        return jsonify({'error': f'Failed to delete section: {str(e)}'}), 500
+
 # ============= Assignment Endpoints =============
 
 @app.route('/api/students', methods=['GET'])
@@ -982,7 +1122,8 @@ def assign_course(course_id):
 @app.route('/api/courses/<int:course_id>/upload', methods=['POST'])
 @admin_required
 def upload_file(course_id):
-    """Upload a file for a course (admin only)"""
+    """Upload a file to Vercel Blob storage for a course (admin only)"""
+    from backend.blob_storage import upload_to_vercel_blob
     logger.info(f"File upload request for course ID: {course_id}")
 
     if 'file' not in request.files:
@@ -990,9 +1131,92 @@ def upload_file(course_id):
         return jsonify({'error': 'No file provided'}), 400
 
     file = request.files['file']
+    description = request.form.get('description', '')
+    file_type = request.form.get('file_type', 'document')  # 'document' or 'audio'
+
     if file.filename == '':
         logger.warning(f"File upload failed: Empty filename | Course ID: {course_id}")
         return jsonify({'error': 'No file selected'}), 400
+
+    if file and allowed_file(file.filename):
+        try:
+            # Upload to Vercel Blob
+            filename = secure_filename(file.filename)
+            import time
+            unique_filename = f"{int(time.time())}_{filename}"
+
+            blob_result = upload_to_vercel_blob(file.stream, unique_filename)
+            blob_url = blob_result['url']
+
+            log_file_operation('UPLOAD', file.filename, f'Course ID: {course_id}, Blob URL: {blob_url}')
+
+            # Save file info to database
+            log_database_operation('INSERT', 'files', f'File: {file.filename}, Course: {course_id}')
+
+            execute_query('''
+                INSERT INTO files (course_id, filename, file_path, file_type, description)
+                VALUES (%s, %s, %s, %s, %s)
+            ''', [course_id, file.filename, blob_url, file_type, description])
+
+            # Get the inserted file ID
+            file_result = execute_query('SELECT MAX(id) as id FROM files', fetch_one=True)
+            file_id = file_result['id']
+
+            logger.info(f"✓ File uploaded to Vercel Blob | File: {file.filename} | Course ID: {course_id}")
+
+            return jsonify({
+                'message': 'File uploaded successfully',
+                'file': {
+                    'id': file_id,
+                    'filename': file.filename,
+                    'file_path': blob_url,
+                    'file_type': file_type,
+                    'description': description
+                }
+            }), 201
+        except Exception as e:
+            logger.error(f"✗ File upload failed: {str(e)}")
+            return jsonify({'error': f'Upload failed: {str(e)}'}), 500
+    else:
+        logger.warning(f"✗ File upload failed: File type not allowed | File: {file.filename} | Course ID: {course_id}")
+        return jsonify({'error': 'File type not allowed'}), 400
+
+@app.route('/api/courses/<int:course_id>/sections/<int:section_id>/upload', methods=['POST'])
+@admin_required
+def upload_section_file(course_id, section_id):
+    """Upload a file for a course section (admin only)"""
+    logger.info(f"File upload request for section | Course ID: {course_id} | Section ID: {section_id}")
+
+    if 'file' not in request.files:
+        logger.warning(f"File upload failed: No file provided | Section ID: {section_id}")
+        return jsonify({'error': 'No file provided'}), 400
+
+    file = request.files['file']
+    file_type = request.form.get('file_type', 'document')  # 'document' or 'audio'
+
+    if file.filename == '':
+        logger.warning(f"File upload failed: Empty filename | Section ID: {section_id}")
+        return jsonify({'error': 'No file selected'}), 400
+
+    # Verify section exists and belongs to course
+    section = execute_query(
+        'SELECT id FROM course_sections WHERE id = %s AND course_id = %s',
+        [section_id, course_id],
+        fetch_one=True
+    )
+
+    if not section:
+        return jsonify({'error': 'Section not found'}), 404
+
+    # If uploading audio, check if section already has an audio file
+    if file_type == 'audio':
+        existing_audio = execute_query(
+            'SELECT id FROM files WHERE section_id = %s AND file_type = %s',
+            [section_id, 'audio'],
+            fetch_one=True
+        )
+        if existing_audio:
+            return jsonify({'error': 'Section already has an audio file. Delete it first.'}), 400
 
     if file and allowed_file(file.filename):
         filename = secure_filename(file.filename)
@@ -1001,36 +1225,38 @@ def upload_file(course_id):
         filename = f"{int(time.time())}_{filename}"
         filepath = os.path.join(config.UPLOAD_FOLDER, filename)
 
+        # Ensure upload folder exists
+        os.makedirs(config.UPLOAD_FOLDER, exist_ok=True)
+
         # Save file
         file.save(filepath)
         file_size = os.path.getsize(filepath)
-        log_file_operation('UPLOAD', file.filename, f'Course ID: {course_id}, Size: {file_size} bytes')
+        log_file_operation('UPLOAD', file.filename, f'Section ID: {section_id}, Type: {file_type}, Size: {file_size} bytes')
 
         # Save file info to database
-        log_database_operation('INSERT', 'files', f'File: {file.filename}, Course: {course_id}')
-        
-        # PostgreSQL uses sequences for auto-increment IDs
-        execute_query('''
-            INSERT INTO files (course_id, filename, file_path)
-            VALUES (%s, %s, %s)
-        ''', [course_id, file.filename, filepath])
-        
-        # Get the inserted file ID
-        file_result = execute_query('SELECT MAX(id) as id FROM files', fetch_one=True)
-        file_id = file_result['id']
+        log_database_operation('INSERT', 'files', f'File: {file.filename}, Section: {section_id}')
 
-        logger.info(f"✓ File uploaded successfully | File: {file.filename} | Course ID: {course_id} | Size: {file_size} bytes")
+        result = execute_query('''
+            INSERT INTO files (course_id, section_id, filename, file_path, file_type)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id
+        ''', [course_id, section_id, file.filename, filepath, file_type], fetch_one=True)
+
+        file_id = result['id']
+
+        logger.info(f"✓ File uploaded successfully | File: {file.filename} | Section ID: {section_id} | Type: {file_type} | Size: {file_size} bytes")
 
         return jsonify({
             'message': 'File uploaded',
             'file': {
                 'id': file_id,
                 'filename': file.filename,
-                'file_path': filepath
+                'file_path': filepath,
+                'file_type': file_type
             }
         }), 201
     else:
-        logger.warning(f"✗ File upload failed: File type not allowed | File: {file.filename} | Course ID: {course_id}")
+        logger.warning(f"✗ File upload failed: File type not allowed | File: {file.filename} | Section ID: {section_id}")
         return jsonify({'error': 'File type not allowed'}), 400
 
 @app.route('/api/files/<int:file_id>', methods=['DELETE'])
@@ -1048,13 +1274,21 @@ def delete_file(file_id):
 
     file_path = file['file_path']
 
-    # Delete from filesystem
+    # Delete file from storage
     try:
-        os.remove(file_path)
-        log_file_operation('DELETE', file_path, f'File ID: {file_id}')
-        logger.debug(f"File deleted from filesystem: {file_path}")
+        if file_path.startswith('https://'):
+            # Delete from Vercel Blob
+            from backend.blob_storage import delete_from_vercel_blob
+            delete_from_vercel_blob(file_path)
+            log_file_operation('DELETE', file_path, f'File ID: {file_id} (Vercel Blob)')
+            logger.debug(f"File deleted from Vercel Blob: {file_path}")
+        else:
+            # Delete from local filesystem
+            os.remove(file_path)
+            log_file_operation('DELETE', file_path, f'File ID: {file_id}')
+            logger.debug(f"File deleted from filesystem: {file_path}")
     except Exception as e:
-        logger.warning(f"Failed to delete file from filesystem: {file_path} | Error: {str(e)}")
+        logger.warning(f"Failed to delete file from storage: {file_path} | Error: {str(e)}")
 
     # Delete from database
     log_database_operation('DELETE', 'files', f'File ID: {file_id}')
@@ -1064,12 +1298,40 @@ def delete_file(file_id):
 
     return jsonify({'message': 'File deleted'})
 
-@app.route('/api/files/<int:file_id>/download', methods=['GET'])
+@app.route('/api/files/<int:file_id>/url', methods=['GET'])
 @login_required
-def download_file(file_id):
-    """Download a file"""
+def get_file_url(file_id):
+    """Get file URL for proxied access"""
     file = execute_query('''
-        SELECT f.file_path, f.filename, f.course_id
+        SELECT f.file_path, f.filename, f.course_id, f.file_type
+        FROM files f
+        WHERE f.id = %s
+    ''', [file_id], fetch_one=True)
+
+    if not file:
+        return jsonify({'error': 'File not found'}), 404
+
+    # Check if student has access to this course
+    if session.get('role') == 'student':
+        access = execute_query('''
+            SELECT COUNT(*) as count FROM assigned_courses
+            WHERE user_id = %s AND course_id = %s
+        ''', [session['user_id'], file['course_id']], fetch_one=True)
+
+        if access['count'] == 0:
+            return jsonify({'error': 'Access denied'}), 403
+
+    # Return proxy URL instead of direct blob URL
+    return jsonify({'url': f'/api/files/{file_id}/view'})
+
+@app.route('/api/files/<int:file_id>/view', methods=['GET'])
+@login_required
+def view_file(file_id):
+    """Proxy file from Vercel Blob with inline content disposition"""
+    import requests
+
+    file = execute_query('''
+        SELECT f.file_path, f.filename, f.course_id, f.file_type
         FROM files f
         WHERE f.id = %s
     ''', [file_id], fetch_one=True)
@@ -1088,9 +1350,466 @@ def download_file(file_id):
             return jsonify({'error': 'Access denied'}), 403
 
     try:
-        return send_file(file['file_path'], as_attachment=True, download_name=file['filename'])
-    except:
+        file_path = file['file_path']
+
+        # If it's a Vercel Blob URL, fetch and proxy it
+        if file_path.startswith('https://'):
+            # Fetch file from Vercel Blob
+            response = requests.get(file_path, stream=True)
+
+            if response.status_code != 200:
+                return jsonify({'error': 'Failed to fetch file'}), 500
+
+            # Determine MIME type
+            filename = file['filename'].lower()
+            if filename.endswith('.pdf'):
+                mimetype = 'application/pdf'
+            elif filename.endswith('.mp3'):
+                mimetype = 'audio/mpeg'
+            elif filename.endswith('.mp4'):
+                mimetype = 'audio/mp4'
+            elif filename.endswith('.wav'):
+                mimetype = 'audio/wav'
+            elif filename.endswith('.ogg'):
+                mimetype = 'audio/ogg'
+            elif filename.endswith('.m4a'):
+                mimetype = 'audio/mp4'
+            elif filename.endswith('.aac'):
+                mimetype = 'audio/aac'
+            elif filename.endswith('.flac'):
+                mimetype = 'audio/flac'
+            else:
+                mimetype = response.headers.get('Content-Type', 'application/octet-stream')
+
+            # Stream the file back with inline disposition
+            from flask import Response
+            return Response(
+                response.iter_content(chunk_size=8192),
+                mimetype=mimetype,
+                headers={
+                    'Content-Disposition': 'inline',
+                    'Cache-Control': 'public, max-age=31536000'
+                }
+            )
+        else:
+            # Local file - serve directly
+            filename = file['filename'].lower()
+            is_pdf = filename.endswith('.pdf')
+            is_audio = filename.endswith(('.mp3', '.mp4', '.wav', '.ogg', '.m4a', '.aac', '.flac'))
+
+            mimetype = None
+            if is_pdf:
+                mimetype = 'application/pdf'
+            elif filename.endswith('.mp3'):
+                mimetype = 'audio/mpeg'
+            elif filename.endswith('.mp4'):
+                mimetype = 'audio/mp4'
+            elif filename.endswith('.wav'):
+                mimetype = 'audio/wav'
+            elif filename.endswith('.ogg'):
+                mimetype = 'audio/ogg'
+            elif filename.endswith('.m4a'):
+                mimetype = 'audio/mp4'
+            elif filename.endswith('.aac'):
+                mimetype = 'audio/aac'
+            elif filename.endswith('.flac'):
+                mimetype = 'audio/flac'
+
+            return send_file(
+                file_path,
+                as_attachment=False,
+                download_name=file['filename'],
+                mimetype=mimetype
+            )
+    except Exception as e:
+        logger.error(f"File view error | File ID: {file_id} | Error: {str(e)}")
+        return jsonify({'error': 'Failed to load file'}), 500
+
+@app.route('/api/files/<int:file_id>/download', methods=['GET'])
+@login_required
+def download_file(file_id):
+    """Download a file"""
+    file = execute_query('''
+        SELECT f.file_path, f.filename, f.course_id, f.file_type
+        FROM files f
+        WHERE f.id = %s
+    ''', [file_id], fetch_one=True)
+
+    if not file:
+        return jsonify({'error': 'File not found'}), 404
+
+    # Check if student has access to this course
+    if session.get('role') == 'student':
+        access = execute_query('''
+            SELECT COUNT(*) as count FROM assigned_courses
+            WHERE user_id = %s AND course_id = %s
+        ''', [session['user_id'], file['course_id']], fetch_one=True)
+
+        if access['count'] == 0:
+            return jsonify({'error': 'Access denied'}), 403
+
+    try:
+        file_path = file['file_path']
+
+        # Check if file is stored on Vercel Blob (URL starts with https://)
+        if file_path.startswith('https://'):
+            # Redirect to Vercel Blob URL
+            from flask import redirect
+            return redirect(file_path)
+        else:
+            # Legacy: Serve from local filesystem
+            # Determine if file should be displayed inline (PDFs, audio) or downloaded
+            filename = file['filename'].lower()
+            is_pdf = filename.endswith('.pdf')
+            is_audio = filename.endswith(('.mp3', '.mp4', '.wav', '.ogg', '.m4a', '.aac', '.flac'))
+
+            # For PDFs and audio, display inline; for others, download
+            as_attachment = not (is_pdf or is_audio)
+
+            # Set appropriate MIME type
+            mimetype = None
+            if is_pdf:
+                mimetype = 'application/pdf'
+            elif filename.endswith('.mp3'):
+                mimetype = 'audio/mpeg'
+            elif filename.endswith('.mp4'):
+                mimetype = 'audio/mp4'
+            elif filename.endswith('.wav'):
+                mimetype = 'audio/wav'
+            elif filename.endswith('.ogg'):
+                mimetype = 'audio/ogg'
+            elif filename.endswith('.m4a'):
+                mimetype = 'audio/mp4'
+            elif filename.endswith('.aac'):
+                mimetype = 'audio/aac'
+            elif filename.endswith('.flac'):
+                mimetype = 'audio/flac'
+
+            return send_file(
+                file['file_path'],
+                as_attachment=as_attachment,
+                download_name=file['filename'],
+                mimetype=mimetype
+            )
+    except Exception as e:
+        logger.error(f"File download error | File ID: {file_id} | Error: {str(e)}")
         return jsonify({'error': 'File not found on server'}), 404
+
+# ============= AI Translation Routes =============
+
+@app.route('/api/ai/translate', methods=['POST'])
+@login_required
+def ai_translate():
+    """Translate English text to Sanskrit using AI"""
+    try:
+        data = request.get_json()
+        english_text = data.get('text', '').strip()
+
+        if not english_text:
+            return jsonify({'error': 'Text is required'}), 400
+
+        logger.info(f"Translation request | User: {session.get('email')} | Text: {english_text}")
+
+        # Check if OpenAI API key is configured
+        openai_key = os.environ.get('OPENAI_API_KEY')
+
+        if openai_key:
+            # Use OpenAI API for translation
+            try:
+                import openai
+                openai.api_key = openai_key
+
+                response = openai.ChatCompletion.create(
+                    model="gpt-3.5-turbo",
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "You are a Sanskrit language expert. Translate the given English word or phrase to Sanskrit (Devanagari script). Provide only the Sanskrit translation without any explanation. If the word is a proper noun, provide the closest Sanskrit transliteration."
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Translate to Sanskrit: {english_text}"
+                        }
+                    ],
+                    temperature=0.3,
+                    max_tokens=100
+                )
+
+                sanskrit_text = response.choices[0].message.content.strip()
+
+                logger.info(f"✓ Translation successful | English: {english_text} | Sanskrit: {sanskrit_text}")
+
+                return jsonify({
+                    'sanskrit': sanskrit_text,
+                    'english': english_text,
+                    'method': 'openai'
+                })
+
+            except Exception as e:
+                logger.error(f"OpenAI translation error: {str(e)}")
+                # Fall back to dictionary-based translation
+                return fallback_translation(english_text)
+        else:
+            # Use dictionary-based translation (fallback)
+            return fallback_translation(english_text)
+
+    except Exception as e:
+        logger.error(f"Translation error: {str(e)}")
+        logger.error(f"Stack trace:\n{traceback.format_exc()}")
+        return jsonify({'error': 'Translation failed'}), 500
+
+def fallback_translation(english_text):
+    """Fallback translation using database + basic English-Sanskrit dictionary"""
+    # Convert to lowercase for matching
+    text_lower = english_text.lower().strip()
+
+    # First, check database dictionary
+    try:
+        db_word = execute_query(
+            'SELECT sanskrit_word FROM sanskrit_dictionary WHERE LOWER(english_word) = %s',
+            [text_lower],
+            fetch_one=True
+        )
+        if db_word:
+            sanskrit = db_word['sanskrit_word']
+            logger.info(f"✓ Database dictionary translation | English: {english_text} | Sanskrit: {sanskrit}")
+            return jsonify({
+                'sanskrit': sanskrit,
+                'english': english_text,
+                'method': 'database_dictionary'
+            })
+    except Exception as e:
+        logger.warning(f"Database dictionary lookup failed: {str(e)}")
+
+    # Fallback to built-in dictionary
+    dictionary = {
+        'hello': 'नमस्ते',
+        'namaste': 'नमस्ते',
+        'thank you': 'धन्यवाद',
+        'thanks': 'धन्यवाद',
+        'peace': 'शान्ति',
+        'love': 'प्रेम',
+        'knowledge': 'ज्ञान',
+        'wisdom': 'प्रज्ञा',
+        'truth': 'सत्य',
+        'water': 'जल',
+        'fire': 'अग्नि',
+        'earth': 'पृथ्वी',
+        'sky': 'आकाश',
+        'sun': 'सूर्य',
+        'moon': 'चन्द्र',
+        'om': 'ॐ',
+        'teacher': 'गुरु',
+        'guru': 'गुरु',
+        'student': 'शिष्य',
+        'meditation': 'ध्यान',
+        'yoga': 'योग',
+        'god': 'देव',
+        'goddess': 'देवी',
+        'mother': 'माता',
+        'father': 'पिता',
+        'friend': 'मित्र',
+        'good': 'शुभ',
+        'beautiful': 'सुन्दर',
+        'welcome': 'स्वागतम्',
+        'prayer': 'प्रार्थना',
+        'blessing': 'आशीर्वाद',
+        'joy': 'आनन्द',
+        'happiness': 'सुख',
+    }
+
+    # Check if word exists in built-in dictionary
+    if text_lower in dictionary:
+        sanskrit = dictionary[text_lower]
+        logger.info(f"✓ Built-in dictionary translation | English: {english_text} | Sanskrit: {sanskrit}")
+        return jsonify({
+            'sanskrit': sanskrit,
+            'english': english_text,
+            'method': 'builtin_dictionary'
+        })
+    else:
+        # If not in any dictionary, return a helpful message
+        logger.info(f"Word not found in dictionary: {english_text}")
+        return jsonify({
+            'sanskrit': 'शब्द नहीं मिला',
+            'english': english_text,
+            'method': 'not_found',
+            'message': f"The word '{english_text}' is not in our dictionary yet. Please try common words or ask an admin to add it."
+        })
+
+# ============= Dictionary Management Routes (Admin Only) =============
+
+@app.route('/api/dictionary', methods=['GET'])
+@login_required
+def get_dictionary():
+    """Get all dictionary entries"""
+    try:
+        # Get search/filter parameters
+        category = request.args.get('category')
+        search = request.args.get('search')
+
+        # Build query
+        query = '''
+            SELECT d.*, u.email as added_by_email
+            FROM sanskrit_dictionary d
+            LEFT JOIN users u ON d.added_by = u.id
+        '''
+        params = []
+        conditions = []
+
+        if category:
+            conditions.append('d.category = %s')
+            params.append(category)
+
+        if search:
+            conditions.append('(LOWER(d.english_word) LIKE %s OR LOWER(d.sanskrit_word) LIKE %s)')
+            search_param = f'%{search.lower()}%'
+            params.extend([search_param, search_param])
+
+        if conditions:
+            query += ' WHERE ' + ' AND '.join(conditions)
+
+        query += ' ORDER BY d.english_word ASC'
+
+        entries = execute_query(query, params if params else None)
+
+        return jsonify({'entries': entries})
+
+    except Exception as e:
+        logger.error(f"Get dictionary error: {str(e)}")
+        return jsonify({'error': 'Failed to fetch dictionary'}), 500
+
+@app.route('/api/dictionary', methods=['POST'])
+@admin_required
+def add_dictionary_entry():
+    """Add new dictionary entry (admin only)"""
+    try:
+        data = request.get_json()
+        english_word = data.get('english_word', '').strip().lower()
+        sanskrit_word = data.get('sanskrit_word', '').strip()
+        transliteration = data.get('transliteration', '').strip()
+        meaning = data.get('meaning', '').strip()
+        category = data.get('category', 'general').strip()
+
+        if not english_word or not sanskrit_word:
+            return jsonify({'error': 'English word and Sanskrit word are required'}), 400
+
+        # Check if word already exists
+        existing = execute_query(
+            'SELECT id FROM sanskrit_dictionary WHERE LOWER(english_word) = %s',
+            [english_word],
+            fetch_one=True
+        )
+
+        if existing:
+            return jsonify({'error': 'This English word already exists in the dictionary'}), 409
+
+        # Add entry
+        result = execute_query('''
+            INSERT INTO sanskrit_dictionary
+            (english_word, sanskrit_word, transliteration, meaning, category, added_by)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
+        ''', [english_word, sanskrit_word, transliteration, meaning, category, session['user_id']], fetch_one=True)
+
+        logger.info(f"✓ Dictionary entry added | English: {english_word} | Sanskrit: {sanskrit_word} | By: {session.get('email')}")
+
+        return jsonify({
+            'message': 'Dictionary entry added successfully',
+            'id': result['id']
+        }), 201
+
+    except Exception as e:
+        logger.error(f"Add dictionary entry error: {str(e)}")
+        logger.error(f"Stack trace:\n{traceback.format_exc()}")
+        return jsonify({'error': 'Failed to add dictionary entry'}), 500
+
+@app.route('/api/dictionary/<int:entry_id>', methods=['PUT'])
+@admin_required
+def update_dictionary_entry(entry_id):
+    """Update dictionary entry (admin only)"""
+    try:
+        data = request.get_json()
+        english_word = data.get('english_word', '').strip().lower()
+        sanskrit_word = data.get('sanskrit_word', '').strip()
+        transliteration = data.get('transliteration', '').strip()
+        meaning = data.get('meaning', '').strip()
+        category = data.get('category', 'general').strip()
+
+        if not english_word or not sanskrit_word:
+            return jsonify({'error': 'English word and Sanskrit word are required'}), 400
+
+        # Check if entry exists
+        existing = execute_query(
+            'SELECT id FROM sanskrit_dictionary WHERE id = %s',
+            [entry_id],
+            fetch_one=True
+        )
+
+        if not existing:
+            return jsonify({'error': 'Dictionary entry not found'}), 404
+
+        # Update entry
+        execute_query('''
+            UPDATE sanskrit_dictionary
+            SET english_word = %s, sanskrit_word = %s, transliteration = %s,
+                meaning = %s, category = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+        ''', [english_word, sanskrit_word, transliteration, meaning, category, entry_id])
+
+        logger.info(f"✓ Dictionary entry updated | ID: {entry_id} | English: {english_word} | By: {session.get('email')}")
+
+        return jsonify({'message': 'Dictionary entry updated successfully'})
+
+    except Exception as e:
+        logger.error(f"Update dictionary entry error: {str(e)}")
+        return jsonify({'error': 'Failed to update dictionary entry'}), 500
+
+@app.route('/api/dictionary/<int:entry_id>', methods=['DELETE'])
+@admin_required
+def delete_dictionary_entry(entry_id):
+    """Delete dictionary entry (admin only)"""
+    try:
+        # Check if entry exists
+        existing = execute_query(
+            'SELECT english_word FROM sanskrit_dictionary WHERE id = %s',
+            [entry_id],
+            fetch_one=True
+        )
+
+        if not existing:
+            return jsonify({'error': 'Dictionary entry not found'}), 404
+
+        # Delete entry
+        execute_query('DELETE FROM sanskrit_dictionary WHERE id = %s', [entry_id])
+
+        logger.info(f"✓ Dictionary entry deleted | ID: {entry_id} | Word: {existing['english_word']} | By: {session.get('email')}")
+
+        return jsonify({'message': 'Dictionary entry deleted successfully'})
+
+    except Exception as e:
+        logger.error(f"Delete dictionary entry error: {str(e)}")
+        return jsonify({'error': 'Failed to delete dictionary entry'}), 500
+
+@app.route('/api/dictionary/categories', methods=['GET'])
+@login_required
+def get_dictionary_categories():
+    """Get list of all categories"""
+    try:
+        categories = execute_query('''
+            SELECT DISTINCT category
+            FROM sanskrit_dictionary
+            WHERE category IS NOT NULL
+            ORDER BY category
+        ''')
+
+        category_list = [cat['category'] for cat in categories] if categories else []
+
+        return jsonify({'categories': category_list})
+
+    except Exception as e:
+        logger.error(f"Get categories error: {str(e)}")
+        return jsonify({'error': 'Failed to fetch categories'}), 500
 
 # ============= Main Routes =============
 
@@ -1098,302 +1817,7 @@ def download_file(file_id):
 def index():
     return send_from_directory(app.static_folder, 'index.html')
 
-@app.route('/admin-data')
-def admin_data():
-    return send_from_directory(app.static_folder, 'admin-data.html')
-
-@app.route('/admin-users')
-def admin_users():
-    return send_from_directory(app.static_folder, 'admin-users.html')
-
-@app.route('/admin-environment')
-def admin_environment():
-    return send_from_directory(app.static_folder, 'admin-environment.html')
-
-@app.route('/api/admin/users/credentials', methods=['GET'])
-@admin_required
-def get_user_credentials_admin():
-    """Get all user credentials including hashed passwords (admin only - for debugging)"""
-    try:
-        users = execute_query('''
-            SELECT id, email, hashed_password, role, created_at
-            FROM users
-            ORDER BY id
-        ''', fetch_all=True)
-        
-        # Handle case where no users exist
-        if not users:
-            users = []
-            
-        result = []
-        for user in users:
-            result.append({
-                'id': user['id'],
-                'email': user['email'],
-                'hashed_password': user['hashed_password'],  # Include hashed password for admin view
-                'role': user['role'],
-                'created_at': str(user['created_at']) if user['created_at'] else None
-            })
-        return jsonify({'users': result})
-        
-    except Exception as e:
-        logger.error(f"Admin user credentials error: {str(e)}")
-        return jsonify({'error': f'Failed to get user credentials: {str(e)}'}), 500
-
-@app.route('/api/admin/environment', methods=['GET'])
-@admin_required
-def get_environment_variables():
-    """Get all required environment variables and their status (admin only)"""
-    try:
-        # Define all environment variables used by the application
-        env_vars = {
-            'core': {
-                'SECRET_KEY': {
-                    'description': 'Flask secret key for session encryption',
-                    'required': True,
-                    'default': 'dev-secret-key-change-in-production',
-                    'category': 'Security'
-                },
-                'FLASK_ENV': {
-                    'description': 'Flask environment (development/production)',
-                    'required': False,
-                    'default': 'development',
-                    'category': 'Application'
-                },
-                'VERCEL': {
-                    'description': 'Vercel deployment flag (automatically set)',
-                    'required': False,
-                    'default': None,
-                    'category': 'Deployment'
-                }
-            },
-            'database': {
-                'DATABASE_URL': {
-                    'description': 'PostgreSQL connection string',
-                    'required': False,
-                    'default': None,
-                    'category': 'Database'
-                },
-                'DB_HOST': {
-                    'description': 'PostgreSQL host address',
-                    'required': False,
-                    'default': None,
-                    'category': 'Database'
-                },
-                'DB_PORT': {
-                    'description': 'PostgreSQL port',
-                    'required': False,
-                    'default': '5432',
-                    'category': 'Database'
-                },
-                'DB_NAME': {
-                    'description': 'PostgreSQL database name',
-                    'required': False,
-                    'default': None,
-                    'category': 'Database'
-                },
-                'DB_USER': {
-                    'description': 'PostgreSQL username',
-                    'required': False,
-                    'default': None,
-                    'category': 'Database'
-                },
-                'DB_PASSWORD': {
-                    'description': 'PostgreSQL password',
-                    'required': False,
-                    'default': None,
-                    'category': 'Database'
-                },
-                'DATABASE_URL': {
-                    'description': 'PostgreSQL connection string',
-                    'required': True,
-                    'default': None,
-                    'category': 'Database'
-                }
-            },
-            'storage': {
-                'UPLOAD_FOLDER': {
-                    'description': 'File upload directory',
-                    'required': False,
-                    'default': 'uploads (local) / /tmp/uploads (Vercel)',
-                    'category': 'Storage'
-                },
-                'MAX_CONTENT_LENGTH': {
-                    'description': 'Maximum upload file size in bytes',
-                    'required': False,
-                    'default': '16777216 (16MB)',
-                    'category': 'Storage'
-                },
-                'NETWORK_DB_PATH': {
-                    'description': 'Network-mounted database path',
-                    'required': False,
-                    'default': None,
-                    'category': 'Storage'
-                },
-                'VERCEL_VOLUME_PATH': {
-                    'description': 'Vercel volume mount path',
-                    'required': False,
-                    'default': None,
-                    'category': 'Storage'
-                }
-            },
-            'cloud_storage': {
-                'AWS_ACCESS_KEY_ID': {
-                    'description': 'AWS access key for S3 storage',
-                    'required': False,
-                    'default': None,
-                    'category': 'Cloud Storage'
-                },
-                'AWS_SECRET_ACCESS_KEY': {
-                    'description': 'AWS secret key for S3 storage',
-                    'required': False,
-                    'default': None,
-                    'category': 'Cloud Storage'
-                },
-                'S3_BUCKET': {
-                    'description': 'S3 bucket name',
-                    'required': False,
-                    'default': 'student-course-db',
-                    'category': 'Cloud Storage'
-                },
-                'S3_KEY': {
-                    'description': 'S3 object key for database file',
-                    'required': False,
-                    'default': 'student_courses.db',
-                    'category': 'Cloud Storage'
-                },
-                'GOOGLE_APPLICATION_CREDENTIALS': {
-                    'description': 'Path to Google Cloud service account JSON',
-                    'required': False,
-                    'default': None,
-                    'category': 'Cloud Storage'
-                },
-                'GCS_BUCKET': {
-                    'description': 'Google Cloud Storage bucket name',
-                    'required': False,
-                    'default': 'student-course-db',
-                    'category': 'Cloud Storage'
-                },
-                'GCS_BLOB': {
-                    'description': 'Google Cloud Storage blob name',
-                    'required': False,
-                    'default': 'student_courses.db',
-                    'category': 'Cloud Storage'
-                },
-                'BLOB_READ_WRITE_TOKEN': {
-                    'description': 'Vercel Blob storage access token',
-                    'required': False,
-                    'default': None,
-                    'category': 'Cloud Storage'
-                },
-                'BLOB_URL': {
-                    'description': 'Vercel Blob storage URL',
-                    'required': False,
-                    'default': None,
-                    'category': 'Cloud Storage'
-                },
-                'BLOB_NAME': {
-                    'description': 'Vercel Blob storage file name',
-                    'required': False,
-                    'default': 'student_courses.db',
-                    'category': 'Cloud Storage'
-                }
-            },
-            'server': {
-                'CORS_ORIGINS': {
-                    'description': 'Comma-separated list of allowed CORS origins',
-                    'required': False,
-                    'default': '*',
-                    'category': 'Server'
-                },
-                'AWS_LAMBDA_FUNCTION_NAME': {
-                    'description': 'AWS Lambda function name (auto-detected)',
-                    'required': False,
-                    'default': None,
-                    'category': 'Server'
-                },
-                'LAMBDA_RUNTIME_DIR': {
-                    'description': 'AWS Lambda runtime directory (auto-detected)',
-                    'required': False,
-                    'default': None,
-                    'category': 'Server'
-                },
-                'SERVERLESS': {
-                    'description': 'Generic serverless environment flag',
-                    'required': False,
-                    'default': None,
-                    'category': 'Server'
-                }
-            }
-        }
-        
-        # Check current values and status
-        result = {
-            'environment_type': 'vercel' if os.environ.get('VERCEL') == '1' else 'local',
-            'timestamp': time.time(),
-            'categories': {}
-        }
-        
-        for category, variables in env_vars.items():
-            result['categories'][category] = {
-                'variables': {},
-                'configured_count': 0,
-                'total_count': len(variables)
-            }
-            
-            for var_name, var_info in variables.items():
-                current_value = os.environ.get(var_name)
-                is_set = current_value is not None
-                is_using_default = not is_set and var_info.get('default') is not None
-                
-                # For sensitive variables, don't show actual values
-                display_value = current_value
-                if var_name in ['SECRET_KEY', 'DB_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'BLOB_READ_WRITE_TOKEN'] and current_value:
-                    display_value = f"***{current_value[-4:]}" if len(current_value) > 4 else "***"
-                
-                result['categories'][category]['variables'][var_name] = {
-                    'description': var_info['description'],
-                    'required': var_info['required'],
-                    'is_set': is_set,
-                    'value': display_value,
-                    'using_default': is_using_default,
-                    'default_value': var_info['default'],
-                    'category_name': var_info['category']
-                }
-                
-                if is_set:
-                    result['categories'][category]['configured_count'] += 1
-        
-        # Add deployment recommendations
-        result['recommendations'] = []
-        
-        if result['environment_type'] == 'local':
-            if not os.environ.get('SECRET_KEY'):
-                result['recommendations'].append('Set SECRET_KEY for production security')
-        else:  # Vercel
-            if not os.environ.get('SECRET_KEY'):
-                result['recommendations'].append('CRITICAL: Set SECRET_KEY in Vercel environment variables')
-            if not os.environ.get('BLOB_READ_WRITE_TOKEN'):
-                result['recommendations'].append('Consider setting BLOB_READ_WRITE_TOKEN for persistent storage')
-        
-        # Add summary statistics
-        total_vars = sum(len(variables) for variables in env_vars.values())
-        set_vars = sum(1 for category in result['categories'].values() for var in category['variables'].values() if var['is_set'])
-        
-        result['summary'] = {
-            'total_variables': total_vars,
-            'configured_variables': set_vars,
-            'configuration_percentage': round((set_vars / total_vars) * 100, 1) if total_vars > 0 else 0
-        }
-        
-        return jsonify(result)
-        
-    except Exception as e:
-        logger.error(f"Environment variables error: {str(e)}")
-        return jsonify({'error': f'Failed to get environment variables: {str(e)}'}), 500
-
 if __name__ == '__main__':
-    # Initialize database on startup
     init_database()
     
     app.run(debug=True, port=8000)

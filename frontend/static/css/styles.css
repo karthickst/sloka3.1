@@ -487,7 +487,8 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Modal */
-.modal {
+.modal,
+.modal-overlay {
     position: fixed;
     top: 0;
     left: 0;
@@ -836,4 +837,521 @@ h1, h2, h3, h4, h5, h6 {
     #audio-editor-container {
         height: 200px;
     }
+}
+
+/* ==================== Course Sections Styling ==================== */
+.course-section {
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 20px;
+    background: #f9f9f9;
+}
+
+.course-section h3 {
+    color: #2c3e50;
+    margin-bottom: 10px;
+    font-size: 1.4em;
+}
+
+.course-section p {
+    color: #555;
+    margin-bottom: 15px;
+    line-height: 1.6;
+}
+
+.section-documents,
+.section-audio {
+    margin-top: 15px;
+}
+
+.section-documents h4,
+.section-audio h4 {
+    color: #34495e;
+    font-size: 1.1em;
+    margin-bottom: 10px;
+}
+
+.section-file-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px;
+    margin: 8px 0;
+    background: white;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    transition: all 0.2s ease;
+}
+
+.section-file-item:hover {
+    background: #f8f9fa;
+    border-color: #3498db;
+    box-shadow: 0 2px 8px rgba(52, 152, 219, 0.1);
+}
+
+.section-file-icon {
+    font-size: 24px;
+    line-height: 1;
+}
+
+.section-file-info {
+    flex: 1;
+}
+
+.section-file-name {
+    font-weight: 600;
+    color: #2c3e50;
+    margin-bottom: 4px;
+}
+
+.section-file-description {
+    font-size: 14px;
+    color: #7f8c8d;
+    font-style: italic;
+    line-height: 1.4;
+}
+
+.section-documents button,
+.section-audio button {
+    background: #3498db;
+    color: white;
+    border: none;
+    padding: 10px 20px;
+    margin: 5px 5px 5px 0;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.3s ease;
+    display: inline-block;
+}
+
+.section-documents button:hover,
+.section-audio button:hover {
+    background: #2980b9;
+}
+
+.section-documents button:active,
+.section-audio button:active {
+    background: #21618c;
+}
+
+.no-sections-message {
+    text-align: center;
+    padding: 40px 20px;
+    color: #7f8c8d;
+    font-size: 16px;
+}
+
+.section-empty {
+    color: #95a5a6;
+    font-style: italic;
+    padding: 10px;
+}
+
+/* ==================== File Upload Styling ==================== */
+#uploaded-files-list {
+    margin-bottom: 15px;
+}
+
+.uploaded-file-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px;
+    background: #f8f9fa;
+    border: 1px solid #e0e0e0;
+    border-radius: 5px;
+    margin-bottom: 8px;
+}
+
+.uploaded-file-info {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.uploaded-file-name {
+    font-weight: 600;
+    color: #2c3e50;
+}
+
+.uploaded-file-meta {
+    font-size: 13px;
+    color: #7f8c8d;
+}
+
+.uploaded-file-description {
+    font-size: 14px;
+    color: #555;
+    font-style: italic;
+}
+
+.uploaded-file-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.btn-remove-file {
+    background: #e74c3c;
+    color: white;
+    border: none;
+    padding: 6px 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+}
+
+.btn-remove-file:hover {
+    background: #c0392b;
+}
+
+.file-upload-form {
+    border-top: 1px solid #e0e0e0;
+    padding-top: 15px;
+}
+
+/* ==================== Course Content Editor ==================== */
+
+/* Quill editor styling in course editor modal */
+#course-content-editor {
+    font-family: 'Nova Round', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: white;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    min-height: 250px;
+}
+
+#course-content-editor .ql-editor {
+    font-size: 15px;
+    line-height: 1.6;
+    min-height: 220px;
+}
+
+/* Support for multilingual text (Sanskrit, Hindi, etc.) */
+#course-content-editor .ql-editor,
+.course-content {
+    font-family: 'Nova Round', 'Noto Sans Devanagari', 'Noto Serif Devanagari', sans-serif;
+}
+
+/* Course content display in view mode */
+.course-content {
+    background: #fff;
+    padding: 20px;
+    border-radius: 8px;
+    border-left: 4px solid #704f3b;
+    margin-top: 10px;
+    line-height: 1.8;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.course-content h1,
+.course-content h2,
+.course-content h3 {
+    margin-top: 1.2em;
+    margin-bottom: 0.6em;
+    color: #704f3b;
+}
+
+.course-content h1 {
+    font-size: 1.8em;
+}
+
+.course-content h2 {
+    font-size: 1.5em;
+}
+
+.course-content h3 {
+    font-size: 1.2em;
+}
+
+.course-content p {
+    margin-bottom: 1em;
+}
+
+.course-content ul,
+.course-content ol {
+    margin-left: 2em;
+    margin-bottom: 1em;
+}
+
+.course-content li {
+    margin-bottom: 0.5em;
+}
+
+.course-content a {
+    color: #667eea;
+    text-decoration: none;
+}
+
+.course-content a:hover {
+    text-decoration: underline;
+}
+
+.course-content strong {
+    font-weight: 600;
+    color: #5a4035;
+}
+
+.course-content em {
+    font-style: italic;
+}
+
+/* Ensure Devanagari and other scripts render properly */
+.course-content,
+#course-content-editor .ql-editor {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+}
+
+/* Toolbar styling for better visibility */
+#course-content-editor .ql-toolbar {
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    background: #f8f9fa;
+    border-color: #dee2e6;
+}
+
+#course-content-editor .ql-container {
+    border-bottom-left-radius: 6px;
+    border-bottom-right-radius: 6px;
+    border-color: #dee2e6;
+}
+
+/* ==================== Sanskrit Virtual Keyboard ==================== */
+
+#sanskrit-keyboard {
+    animation: slideDown 0.2s ease-out;
+}
+
+@keyframes slideDown {
+    from {
+        opacity: 0;
+        transform: translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.keyboard-section {
+    margin-bottom: 15px;
+}
+
+.keyboard-section-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #704f3b;
+    margin-bottom: 8px;
+    padding-bottom: 5px;
+    border-bottom: 2px solid #e0e0e0;
+}
+
+.keyboard-char-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(45px, 1fr));
+    gap: 6px;
+}
+
+.sanskrit-char-btn {
+    padding: 10px 8px;
+    background: white;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    font-size: 18px;
+    font-family: 'Noto Sans Devanagari', 'Noto Serif Devanagari', sans-serif;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    color: #704f3b;
+    min-height: 45px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sanskrit-char-btn:hover {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    transform: translateY(-2px);
+    box-shadow: 0 4px 8px rgba(102, 126, 234, 0.3);
+    border-color: #667eea;
+}
+
+.sanskrit-char-btn:active {
+    transform: translateY(0);
+    box-shadow: 0 2px 4px rgba(102, 126, 234, 0.2);
+}
+
+#toggle-sanskrit-keyboard {
+    font-size: 12px;
+    padding: 4px 10px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+#toggle-sanskrit-keyboard:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 8px rgba(102, 126, 234, 0.3);
+}
+
+#close-sanskrit-keyboard {
+    background: #e74c3c;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+#close-sanskrit-keyboard:hover {
+    background: #c0392b;
+}
+
+/* Responsive keyboard for smaller screens */
+@media (max-width: 768px) {
+    .keyboard-char-grid {
+        grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+        gap: 4px;
+    }
+
+    .sanskrit-char-btn {
+        padding: 8px 6px;
+        font-size: 16px;
+        min-height: 40px;
+    }
+}
+
+/* ==================== AI Chat Styles ==================== */
+
+#ai-chat-panel {
+    animation: slideDown 0.3s ease-out;
+}
+
+.chat-message {
+    margin-bottom: 15px;
+    animation: fadeIn 0.3s ease-out;
+}
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.chat-message-user {
+    text-align: right;
+}
+
+.chat-message-ai {
+    text-align: left;
+}
+
+.chat-bubble {
+    display: inline-block;
+    padding: 12px 16px;
+    border-radius: 18px;
+    max-width: 80%;
+    word-wrap: break-word;
+}
+
+.chat-bubble-user {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border-bottom-right-radius: 4px;
+}
+
+.chat-bubble-ai {
+    background: white;
+    color: #333;
+    border: 1px solid #dee2e6;
+    border-bottom-left-radius: 4px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+}
+
+.sanskrit-text {
+    font-size: 24px;
+    font-family: 'Noto Sans Devanagari', 'Noto Serif Devanagari', sans-serif;
+    color: #704f3b;
+    margin: 10px 0;
+    padding: 10px;
+    background: #fff9e6;
+    border-left: 4px solid #f39c12;
+    border-radius: 4px;
+}
+
+.pronunciation-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px;
+    margin-top: 8px;
+    background: linear-gradient(135deg, #f39c12 0%, #e67e22 100%);
+    color: white;
+    border: none;
+    border-radius: 20px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    transition: all 0.2s ease;
+    box-shadow: 0 2px 4px rgba(243, 156, 18, 0.3);
+}
+
+.pronunciation-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 8px rgba(243, 156, 18, 0.4);
+}
+
+.pronunciation-btn:active {
+    transform: translateY(0);
+}
+
+.pronunciation-btn.playing {
+    background: linear-gradient(135deg, #27ae60 0%, #229954 100%);
+    animation: pulse 1s ease infinite;
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.8; }
+}
+
+.chat-timestamp {
+    font-size: 11px;
+    color: #999;
+    margin-top: 4px;
+}
+
+.chat-loading {
+    text-align: center;
+    padding: 20px;
+    color: #666;
+}
+
+.chat-loading::after {
+    content: '...';
+    animation: dots 1.5s steps(3, end) infinite;
+}
+
+@keyframes dots {
+    0%, 20% { content: '.'; }
+    40% { content: '..'; }
+    60%, 100% { content: '...'; }
+}
+
+#chat-input:focus {
+    outline: none;
+    border-color: #667eea;
+    box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
 }
