@@ -1502,6 +1502,19 @@ def download_file(file_id):
 def ai_translate():
     """Translate English text to Sanskrit using AI"""
     try:
+        # Check if AI chat feature is enabled
+        try:
+            feature_setting = execute_query(
+                "SELECT enabled FROM feature_settings WHERE feature_name = 'sanskrit_ai_chat'",
+                fetch_one=True
+            )
+            if feature_setting and not feature_setting['enabled']:
+                logger.warning(f"AI chat disabled - Translation blocked | User: {session.get('email')}")
+                return jsonify({'error': 'AI chat feature is currently disabled'}), 403
+        except Exception as e:
+            logger.warning(f"Failed to check feature setting: {str(e)}")
+            # Continue anyway if setting check fails (fail open for backward compatibility)
+
         data = request.get_json()
         english_text = data.get('text', '').strip()
 
@@ -1810,6 +1823,68 @@ def get_dictionary_categories():
     except Exception as e:
         logger.error(f"Get categories error: {str(e)}")
         return jsonify({'error': 'Failed to fetch categories'}), 500
+
+# ============= Feature Settings Routes (Admin Control) =============
+
+@app.route('/api/settings/features', methods=['GET'])
+@login_required
+def get_feature_settings():
+    """Get all feature settings (accessible to all logged-in users)"""
+    try:
+        settings = execute_query('''
+            SELECT feature_name, enabled
+            FROM feature_settings
+        ''', fetch_all=True)
+
+        # Convert to dict for easy frontend access
+        settings_dict = {s['feature_name']: s['enabled'] for s in (settings or [])}
+
+        return jsonify({'features': settings_dict})
+
+    except Exception as e:
+        logger.error(f"Get feature settings error: {str(e)}")
+        return jsonify({'error': 'Failed to fetch settings'}), 500
+
+@app.route('/api/settings/features/<feature_name>', methods=['PUT'])
+@admin_required
+def update_feature_setting(feature_name):
+    """Update a feature setting (admin only)"""
+    try:
+        data = request.get_json()
+        enabled = data.get('enabled', True)
+
+        # Validate boolean
+        if not isinstance(enabled, bool):
+            return jsonify({'error': 'enabled must be a boolean'}), 400
+
+        # Check if setting exists
+        existing = execute_query(
+            'SELECT id FROM feature_settings WHERE feature_name = %s',
+            [feature_name],
+            fetch_one=True
+        )
+
+        if not existing:
+            return jsonify({'error': 'Feature setting not found'}), 404
+
+        # Update setting
+        execute_query('''
+            UPDATE feature_settings
+            SET enabled = %s, updated_by = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE feature_name = %s
+        ''', [enabled, session['user_id'], feature_name])
+
+        logger.info(f"✓ Feature setting updated | Feature: {feature_name} | Enabled: {enabled} | By: {session.get('email')}")
+
+        return jsonify({
+            'message': 'Feature setting updated successfully',
+            'feature_name': feature_name,
+            'enabled': enabled
+        })
+
+    except Exception as e:
+        logger.error(f"Update feature setting error: {str(e)}")
+        return jsonify({'error': 'Failed to update feature setting'}), 500
 
 # ============= Main Routes =============
 

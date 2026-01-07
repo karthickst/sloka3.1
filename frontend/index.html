@@ -146,6 +146,9 @@
                 <button id="manage-dictionary-btn" class="btn btn-secondary" style="margin-left: 10px;">
                     📚 Manage Sanskrit Dictionary
                 </button>
+                <button id="toggle-ai-chat-feature-btn" class="btn btn-secondary" style="margin-left: 10px;">
+                    <span id="ai-chat-status-icon">🤖</span> <span id="ai-chat-status-text">AI Chat: Enabled</span>
+                </button>
             </div>
 
             <div id="courses-loading" class="loading" style="display: none;">
@@ -167,7 +170,7 @@
                 <h1>My Courses</h1>
                 <div class="user-info">
                     <span>Welcome, <strong id="student-user-email"></strong></span>
-                    <button class="btn btn-primary btn-sm" id="toggle-ai-chat-btn" style="margin-right: 10px;">
+                    <button class="btn btn-primary btn-sm" id="toggle-ai-chat-btn" style="margin-right: 10px; display: none;">
                         🤖 Sanskrit AI Chat
                     </button>
                     <button class="btn btn-secondary btn-sm logout-btn">Logout</button>

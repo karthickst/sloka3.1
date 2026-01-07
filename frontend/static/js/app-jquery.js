@@ -24,6 +24,72 @@
         sanskritKeyboardVisible: false
     };
 
+    // ==================== Feature Settings Management ====================
+    const FeatureSettings = {
+        features: {},
+
+        async load() {
+            try {
+                const response = await $.ajax({
+                    url: '/api/settings/features',
+                    method: 'GET'
+                });
+                this.features = response.features || {};
+                return this.features;
+            } catch (error) {
+                console.error('Failed to load feature settings:', error);
+                return {};
+            }
+        },
+
+        isEnabled(featureName) {
+            return this.features[featureName] === true;
+        },
+
+        async toggle(featureName, enabled) {
+            try {
+                const response = await $.ajax({
+                    url: `/api/settings/features/${featureName}`,
+                    method: 'PUT',
+                    contentType: 'application/json',
+                    data: JSON.stringify({ enabled })
+                });
+                this.features[featureName] = enabled;
+                return response;
+            } catch (error) {
+                console.error('Failed to toggle feature:', error);
+                throw error;
+            }
+        }
+    };
+
+    // ==================== Utility Functions ====================
+    function showToast(message, type = 'success') {
+        const $toast = $('<div class="message-toast"></div>')
+            .addClass(type)
+            .text(message);
+
+        $('body').append($toast);
+
+        setTimeout(() => {
+            $toast.fadeOut(300, function() {
+                $(this).remove();
+            });
+        }, 3000);
+    }
+
+    function updateAIChatStatusUI(enabled) {
+        const icon = enabled ? '🤖' : '🔒';
+        const text = enabled ? 'AI Chat: Enabled' : 'AI Chat: Disabled';
+        const btnClass = enabled ? 'btn-success' : 'btn-warning';
+
+        $('#ai-chat-status-icon').text(icon);
+        $('#ai-chat-status-text').text(text);
+        $('#toggle-ai-chat-feature-btn')
+            .removeClass('btn-secondary btn-success btn-warning')
+            .addClass(btnClass);
+    }
+
     // ==================== Sanskrit Keyboard ====================
     const SanskritKeyboard = {
         // Devanagari character sets
@@ -702,16 +768,42 @@ ${this.currentError.stack ? `Stack Trace:\n${this.currentError.stack}` : ''}
             $('#signup-email').focus();
         },
 
-        showAdminDashboard: function() {
+        showAdminDashboard: async function() {
             this.show('admin');
             $('#admin-user-email').text(AppState.currentUser.email);
             CourseManager.loadCourses();
+
+            // Load feature settings and update UI
+            const features = await FeatureSettings.load();
+            updateAIChatStatusUI(FeatureSettings.isEnabled('sanskrit_ai_chat'));
+
+            // Add click handler for feature toggle button
+            $('#toggle-ai-chat-feature-btn').off('click').on('click', async function() {
+                const currentStatus = FeatureSettings.isEnabled('sanskrit_ai_chat');
+                const newStatus = !currentStatus;
+
+                try {
+                    await FeatureSettings.toggle('sanskrit_ai_chat', newStatus);
+                    updateAIChatStatusUI(newStatus);
+                    showToast(`AI Chat feature ${newStatus ? 'enabled' : 'disabled'} successfully!`, 'success');
+                } catch (error) {
+                    showToast('Failed to update feature setting', 'error');
+                }
+            });
         },
 
-        showStudentDashboard: function() {
+        showStudentDashboard: async function() {
             this.show('student');
             $('#student-user-email').text(AppState.currentUser.email);
             CourseManager.loadCourses();
+
+            // Load feature settings and show/hide chat button
+            const features = await FeatureSettings.load();
+            if (FeatureSettings.isEnabled('sanskrit_ai_chat')) {
+                $('#toggle-ai-chat-btn').show();
+            } else {
+                $('#toggle-ai-chat-btn').hide();
+            }
         }
     };
 

@@ -193,6 +193,31 @@ def init_database():
             ON sanskrit_dictionary(category)
         ''')
 
+        # Create feature settings table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS feature_settings (
+                id SERIAL PRIMARY KEY,
+                feature_name VARCHAR(100) UNIQUE NOT NULL,
+                enabled BOOLEAN DEFAULT true,
+                updated_by INTEGER,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+            )
+        ''')
+
+        # Create index for faster feature lookups
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_feature_name
+            ON feature_settings(feature_name)
+        ''')
+
+        # Insert default feature settings
+        cursor.execute('''
+            INSERT INTO feature_settings (feature_name, enabled)
+            VALUES ('sanskrit_ai_chat', true)
+            ON CONFLICT (feature_name) DO NOTHING
+        ''')
+
         # Generate new server instance ID and clean up old sessions
         import uuid
         instance_id = str(uuid.uuid4())
